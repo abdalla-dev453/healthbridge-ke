@@ -4,13 +4,15 @@ from __future__ import annotations
 import csv
 import io
 import math
+import os
 import secrets
 from datetime import datetime, timedelta, timezone
 from functools import wraps
+from pathlib import Path
 from typing import Any
 
 import stripe
-from flask import Blueprint, Response, jsonify, request
+from flask import Blueprint, Response, jsonify, request, current_app, send_file
 from flask_jwt_extended import get_jwt_identity, jwt_required
 from sqlalchemy import func, or_
 
@@ -568,8 +570,21 @@ def list_reviews():
     return response([{"id": review.id, "user_id": review.user_id, "product_id": review.product_id,
                       "rating": review.rating, "title": review.title, "body": review.body,
                       "status": review.status, "created_at": review.created_at.isoformat(),
+                      "photo_available": bool(review.photo_filename),
                       "medical_claim_flag": bool(review.medical_claim_flag or (site_value(f"review:{review.id}", {}) or {}).get("medical_claim_flag"))}
                      for review in rows], meta)
+
+
+@admin_bp.get("/reviews/<int:review_id>/photo")
+@permit("reviews")
+def review_photo_for_moderation(review_id: int):
+    review = Review.query.get_or_404(review_id)
+    if not review.photo_filename: return error("Review photo not found.", 404)
+    photo_dir = Path(os.getenv("REVIEW_UPLOAD_DIR") or (Path(current_app.instance_path) / "review-uploads")).resolve()
+    photo_path = (photo_dir / review.photo_filename).resolve()
+    mime = {".jpg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}.get(photo_path.suffix)
+    if photo_path.parent != photo_dir or not photo_path.is_file() or not mime: return error("Review photo not found.", 404)
+    return send_file(photo_path, mimetype=mime, conditional=True, max_age=0)
 
 
 @admin_bp.patch("/reviews/<int:review_id>")
@@ -600,9 +615,12 @@ def moderate_review(review_id: int):
 @admin_bp.delete("/reviews/<int:review_id>")
 @permit("review_delete")
 def delete_review(review_id: int):
-    review = Review.query.get_or_404(review_id); review_id_value = review.id
+    review = Review.query.get_or_404(review_id); review_id_value = review.id; photo_filename = review.photo_filename
     audit(current_admin(), "review.delete", "Review", review.id, {"rating": review.rating})
     db.session.delete(review); db.session.commit()
+    if photo_filename:
+        photo_dir = Path(os.getenv("REVIEW_UPLOAD_DIR") or (Path(current_app.instance_path) / "review-uploads"))
+        (photo_dir / photo_filename).unlink(missing_ok=True)
     return response({"id": review_id_value, "deleted": True})
 
 

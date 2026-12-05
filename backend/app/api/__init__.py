@@ -1,7 +1,9 @@
 from datetime import datetime, timezone
 import os
 import re
-from flask import Blueprint,jsonify,request
+import secrets
+from pathlib import Path
+from flask import Blueprint,jsonify,request,send_file,current_app,abort
 from flask_jwt_extended import create_access_token,create_refresh_token,jwt_required,get_jwt_identity,get_jwt,verify_jwt_in_request
 from ..extensions import limiter
 from sqlalchemy import or_
@@ -222,7 +224,7 @@ def track_order():
     return ok({'number':order.number,'status':customer_order_status(order.status),'tracking_number':shipment.tracking_number if shipment and shipment.tracking_number else None,'carrier':shipment.carrier if shipment and shipment.carrier else None,'tracking_url':shipment.tracking_url if shipment and shipment.tracking_url else None})
 
 def customer_order_status(status):
-    return {'pending':'pending_payment','checkout_creating':'pending_payment','awaiting_payment':'pending_payment','checkout_failed':'payment_failed'}.get(status,status)
+    return {'pending':'pending_payment','checkout_creating':'pending_payment','awaiting_payment':'pending_payment','checkout_failed':'payment_failed','inventory_review':'paid','partially_refunded':'refunded'}.get(status,status)
 
 def customer_order_data(order):
     shipment=Shipment.query.filter_by(order_id=order.id).order_by(Shipment.created_at.desc()).first()
@@ -282,20 +284,65 @@ def wishlist_remove(slug):
 @api.post('/reviews')
 @jwt_required()
 def submit_review():
-    ident=int(get_jwt_identity()); d=request.get_json(silent=True) or {}
-    product_value=d.get('product_id'); p=Product.query.get(product_value) if isinstance(product_value,int) and not isinstance(product_value,bool) else Product.query.filter_by(slug=product_value).first()
+    ident=int(get_jwt_identity())
+    is_upload=request.mimetype == 'multipart/form-data'
+    d=request.form if is_upload else (request.get_json(silent=True) or {})
+    product_value=d.get('product_id')
+    try:
+        product_id=int(product_value)
+    except (TypeError,ValueError):
+        product_id=None
+    p=Product.query.get(product_id) if product_id is not None else Product.query.filter_by(slug=product_value).first()
     body=d.get('body'); title=d.get('title','')
-    if not p or not isinstance(d.get('rating'),int) or isinstance(d.get('rating'),bool) or d['rating']<1 or d['rating']>5 or not isinstance(d.get('order_id'),int) or isinstance(d.get('order_id'),bool) or not isinstance(body,str) or not body.strip() or len(body)>5000 or not isinstance(title,str) or len(title)>180: return error('A valid product, completed order, rating, and review are required.',400)
+    try:
+        rating=int(d.get('rating')) if is_upload else d.get('rating')
+        order_id=int(d.get('order_id')) if is_upload else d.get('order_id')
+    except (TypeError,ValueError):
+        return error('A valid product, completed order, rating, and review are required.',400)
+    if not p or not isinstance(rating,int) or isinstance(rating,bool) or rating<1 or rating>5 or not isinstance(order_id,int) or isinstance(order_id,bool) or not isinstance(body,str) or not body.strip() or len(body)>5000 or not isinstance(title,str) or len(title)>180: return error('A valid product, completed order, rating, and review are required.',400)
+    photo=request.files.get('photo') if is_upload else None
+    photo_bytes=None; photo_extension=None
+    if photo and photo.filename:
+        photo_bytes=photo.stream.read(2*1024*1024+1)
+        if len(photo_bytes)>2*1024*1024: return error('Review photos must be 2 MB or smaller.',413)
+        signatures=((b'\x89PNG\r\n\x1a\n','.png'),(b'\xff\xd8\xff','.jpg'))
+        photo_extension=next((extension for signature,extension in signatures if photo_bytes.startswith(signature)),None)
+        if photo_extension is None and len(photo_bytes)>=12 and photo_bytes[:4]==b'RIFF' and photo_bytes[8:12]==b'WEBP':
+            photo_extension='.webp'
+        if photo_extension is None: return error('Review photos must be a JPEG, PNG, or WebP image.',400)
     if re.search(r'\b(fuck|shit|bitch|cunt|asshole)\b',f'{title} {body}',re.I): return error('Please remove profanity before submitting your review.',400)
     medical_claim=bool(re.search(r'\b(cure[sd]?|treats?|prevents?|reverses?|heals?)\b.{0,100}\b(diabetes|hypertension|high blood pressure|arthritis|hemorrhoids?|disease|condition)\b|\b(diabetes|hypertension|high blood pressure|arthritis|hemorrhoids?)\b.{0,100}\b(cure[sd]?|treats?|prevents?|reverses?|heals?)\b',f'{title} {body}',re.I|re.S))
-    order=Order.query.filter(Order.id==d['order_id'],Order.status.in_(['paid','processing','shipped','delivered']),or_(Order.user_id==ident,Order.email==User.query.get(ident).email)).first()
+    user=db.session.get(User,ident)
+    order=Order.query.filter(Order.id==order_id,Order.status.in_(['paid','processing','shipped','delivered']),or_(Order.user_id==ident,Order.email==user.email if user else '')).first()
     if not order or not any(i.product_id==p.id for i in order.items): return error('Reviews require a completed purchase of this product.',403)
     if Review.query.filter_by(user_id=ident,product_id=p.id,order_id=order.id).first(): return error('A review has already been submitted for this product and order.',409)
-    r=Review(user_id=ident,product_id=p.id,order_id=order.id,rating=d['rating'],title=title.strip(),body=body.strip(),status='pending',medical_claim_flag=medical_claim); db.session.add(r)
+    r=Review(user_id=ident,product_id=p.id,order_id=order.id,rating=rating,title=title.strip(),body=body.strip(),status='pending',medical_claim_flag=medical_claim)
+    photo_path=None
+    if photo_bytes is not None:
+        photo_dir=Path(os.getenv('REVIEW_UPLOAD_DIR') or (Path(current_app.instance_path)/'review-uploads'))
+        photo_dir.mkdir(parents=True,exist_ok=True)
+        r.photo_filename=f'{secrets.token_hex(24)}{photo_extension}'
+        photo_path=photo_dir/r.photo_filename
+        photo_path.write_bytes(photo_bytes)
+    db.session.add(r)
     try: db.session.commit()
     except Exception:
-        db.session.rollback(); return error('A review has already been submitted for this product and order.',409)
-    return ok({'id':r.id,'status':'pending','medical_claim_flag':medical_claim},status=201)
+        db.session.rollback()
+        if photo_path:
+            photo_path.unlink(missing_ok=True)
+        return error('A review has already been submitted for this product and order.',409)
+    return ok({'id':r.id,'status':'pending','medical_claim_flag':medical_claim,'photo_url':f'/reviews/photos/{r.id}' if r.photo_filename else None},status=201)
 @api.get('/reviews/<slug>')
 def product_reviews(slug):
-    p=Product.query.filter_by(slug=slug).first_or_404(); rows=Review.query.filter_by(product_id=p.id,status='approved').order_by(Review.created_at.desc()).all(); return ok([{'rating':r.rating,'title':r.title,'body':r.body,'verified_purchase':True} for r in rows],{'count':len(rows),'average':round(sum(r.rating for r in rows)/len(rows),1) if rows else None})
+    p=Product.query.filter_by(slug=slug).first_or_404(); rows=Review.query.filter_by(product_id=p.id,status='approved').order_by(Review.created_at.desc()).all(); return ok([{'rating':r.rating,'title':r.title,'body':r.body,'verified_purchase':True,'photo_url':f'/reviews/photos/{r.id}' if r.photo_filename else None} for r in rows],{'count':len(rows),'average':round(sum(r.rating for r in rows)/len(rows),1) if rows else None})
+
+@api.get('/reviews/photos/<int:review_id>')
+def review_photo(review_id):
+    review=Review.query.filter_by(id=review_id,status='approved').first_or_404()
+    if not review.photo_filename: return error('Review photo not found.',404)
+    photo_dir=Path(os.getenv('REVIEW_UPLOAD_DIR') or (Path(current_app.instance_path)/'review-uploads')).resolve()
+    photo_path=(photo_dir/review.photo_filename).resolve()
+    if photo_path.parent != photo_dir or not photo_path.is_file(): return error('Review photo not found.',404)
+    mime={'.jpg':'image/jpeg','.png':'image/png','.webp':'image/webp'}.get(photo_path.suffix)
+    if not mime: return error('Review photo not found.',404)
+    return send_file(photo_path,mimetype=mime,conditional=True,max_age=3600)

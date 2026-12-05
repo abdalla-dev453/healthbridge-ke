@@ -16,7 +16,7 @@ class Config:
         "FRONTEND_ORIGIN", "http://localhost:5173"
     ).split(",") if origin.strip()]
     RATELIMIT_STORAGE_URI = os.getenv("RATELIMIT_STORAGE_URI", "memory://")
-    MAX_CONTENT_LENGTH = 2 * 1024 * 1024
+    MAX_CONTENT_LENGTH = 3 * 1024 * 1024
 
     @classmethod
     def validate(cls, app):

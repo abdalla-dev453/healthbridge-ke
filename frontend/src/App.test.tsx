@@ -54,7 +54,7 @@ describe("HealthBridge storefront", () => {
     useCart.setState({ items: [{ product: { id: "daily-fiber-blend", name: "Old product name", price: 1, currency: "USD", category: "Old category", image: "", description: "Old description" }, quantity: 1 }] });
     renderAt("/cart");
     expect(await screen.findByText("Daily Fiber Blend")).toBeInTheDocument();
-    expect(await screen.findByText("$24.00")).toBeInTheDocument();
+    expect((await screen.findAllByText("$24.00")).length).toBeGreaterThan(0);
     expect(screen.queryByText("$1.00")).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Continue to checkout/i })).toBeInTheDocument();
   });

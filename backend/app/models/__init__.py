@@ -238,6 +238,7 @@ class Review(TimestampMixin, db.Model):
     body = db.Column(db.Text, nullable=False)
     status = db.Column(db.String(20), default="pending", server_default="pending", nullable=False)
     medical_claim_flag = db.Column(db.Boolean, default=False, server_default=db.false(), nullable=False)
+    photo_filename = db.Column(db.String(80))
 
     __table_args__ = (
         CheckConstraint("rating >= 1 AND rating <= 5", name="ck_review_rating_range"),

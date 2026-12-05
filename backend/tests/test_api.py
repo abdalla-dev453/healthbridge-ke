@@ -645,6 +645,43 @@ def test_admin_discount_validation_and_review_moderation(client, app):
     assert any(row["id"] == review_id and row["medical_claim_flag"] for row in rows)
 
 
+def test_verified_review_photo_stays_private_until_moderation(client, app, monkeypatch, tmp_path):
+    import base64
+    from io import BytesIO
+    from app.models import Order
+
+    monkeypatch.setenv("REVIEW_UPLOAD_DIR", str(tmp_path))
+    product_id, order_id = _create_checkout_order(app)
+    with app.app_context():
+        order = db.session.get(Order, order_id)
+        order.status = "paid"
+        reviewer = User(email="buyer@example.com", name="Buyer")
+        reviewer.set_password("Long-enough-Password7!")
+        db.session.add(reviewer)
+        db.session.commit()
+        order_id_value = order.id
+    customer_token = client.post("/api/v1/auth/login", json={
+        "email": "buyer@example.com", "password": "Long-enough-Password7!",
+    }).json["data"]["access_token"]
+    png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p7sAAAAASUVORK5CYII=")
+    created = client.post("/api/v1/reviews", headers={"Authorization": f"Bearer {customer_token}"}, data={
+        "product_id": str(product_id), "order_id": str(order_id_value), "rating": "5",
+        "title": "Package photo", "body": "The package arrived as expected.",
+        "photo": (BytesIO(png), "package.png"),
+    }, content_type="multipart/form-data")
+    assert created.status_code == 201
+    review_id = created.json["data"]["id"]
+    assert client.get(f"/api/v1/reviews/photos/{review_id}").status_code == 404
+    admin_token = _staff_token(client, app)
+    moderated = client.patch(f"/api/v1/admin/reviews/{review_id}",
+                             headers={"Authorization": f"Bearer {admin_token}"}, json={"status": "approved"})
+    assert moderated.status_code == 200
+    photo = client.get(f"/api/v1/reviews/photos/{review_id}")
+    assert photo.status_code == 200
+    assert photo.mimetype == "image/png"
+    assert photo.data == png
+
+
 def test_password_reset_is_generic_single_use_and_revokes_refresh(client, app, monkeypatch):
     from urllib.parse import parse_qs, unquote, urlparse
     from app.models import SiteSetting
