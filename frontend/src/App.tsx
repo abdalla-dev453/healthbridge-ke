@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { Link, NavLink, Route, Routes, useParams, useLocation, useSearchParams } from "react-router-dom";
 import AdminApp from "./admin/AdminApp";
-import { AccountPage, EmailPreferencesPage, NewsletterConfirmPage, NewsletterSignup, OrderDetailPage, TrackOrderPage, PasswordResetPage, PasswordResetRequestPage } from "./pages/LifecyclePages";
+import { AccountPage, EmailPreferencesPage, NewsletterConfirmPage, NewsletterSignup, OrderConfirmationPage, OrderDetailPage, TrackOrderPage, PasswordResetPage, PasswordResetRequestPage } from "./pages/LifecyclePages";
 import {
   Activity,
   ArrowRight,
@@ -23,7 +23,7 @@ import {
   MessageCircle,
 } from "lucide-react";
 import { useCart, type Product } from "./store/cart";
-import { apiGet, apiUrl, type CatalogArticle, type CatalogCategory, type CatalogCondition, type CatalogProduct, type PageMeta } from "./catalog";
+import { apiGet, apiUrl, useStoreConfig, type CatalogArticle, type CatalogCategory, type CatalogCondition, type CatalogPolicy, type CatalogProduct, type PageMeta } from "./catalog";
 
 const productCard = (product: CatalogProduct): Product => ({ id: product.id, name: product.name, price: product.price, currency: product.currency, category: product.category, image: product.image, description: product.description });
 const formatPrice = (amount: number, currency = "USD") => new Intl.NumberFormat(undefined, { style: "currency", currency }).format(amount);
@@ -123,7 +123,11 @@ function Footer() {
         <div>
           <h4>Help & support</h4>
           <Link to="/faq">Frequently asked questions</Link>
-          <Link to="/shipping">Shipping & returns</Link>
+          <Link to="/shipping">Shipping policy</Link>
+          <Link to="/returns">Returns & refunds</Link>
+          <Link to="/cancellation">Cancellation policy</Link>
+          <Link to="/damaged-items">Damaged items</Link>
+          <Link to="/stock-restock">Stock and restock</Link>
           <Link to="/contact">Contact us</Link>
           <Link to="/track">Track an order</Link>
         </div>
@@ -498,6 +502,12 @@ function ProductDetail() {
 function Cart() {
   const { items, remove, quantity, add } = useCart();
   const catalog = useFreshCartCatalog();
+  const storeConfig = useStoreConfig();
+  const shippingLabel = !storeConfig.data
+    ? "Checking…"
+    : storeConfig.data.shipping_configured
+      ? "Shown in hosted checkout"
+      : "Not yet calculated";
   const [searchParams, setSearchParams] = useSearchParams();
   const [restoreMessage, setRestoreMessage] = useState("");
   useEffect(() => {
@@ -581,13 +591,18 @@ function Cart() {
             </div>
             <div>
               <span>Shipping</span>
-              <span>Calculated at checkout</span>
+              <span>{shippingLabel}</span>
             </div>
+            {storeConfig.data && !storeConfig.data.shipping_configured && (
+              <p className="notice" role="status">
+                Shipping is not yet calculated for this store. Checkout opens once shipping is configured.
+              </p>
+            )}
             <div className="summary-total">
               <span>Total</span>
               <b>{formatPrice(subtotal, items[0]?.product.currency)}</b>
             </div>
-            {catalog.unavailable || catalog.loading
+            {catalog.unavailable || catalog.loading || (storeConfig.isSuccess && !storeConfig.data.shipping_configured)
               ? <button className="btn btn-accent full" disabled>Checking your products…</button>
               : <Link className="btn btn-accent full" to="/checkout">Continue to checkout <ArrowRight /></Link>}
             <p>
@@ -727,19 +742,30 @@ function Finder() {
 }
 function ContentPage() {
   const { slug } = useParams();
-  const articleSlug = slug && slug !== "learn" ? slug : "";
-  const conditionsQuery = useQuery({ queryKey: ["conditions"], queryFn: async ({ signal }) => (await apiGet<CatalogCondition[]>("/conditions", signal)).data });
-  const condition = conditionsQuery.data?.find((item) => item.id === slug);
-  const conditionProducts = useQuery({ queryKey: ["condition-products", slug], queryFn: async ({ signal }) => (await apiGet<CatalogProduct[]>(`/products?condition=${encodeURIComponent(slug || "")}&per_page=12`, signal)).data, enabled: !!condition });
+  const location = useLocation();
+  const pathSegments = location.pathname.split("/").filter(Boolean);
+  const pageSlug = slug || pathSegments[pathSegments.length - 1] || "";
+  const articleSlug = location.pathname.startsWith("/learn/") && pageSlug ? pageSlug : "";
+  const policySlug = pageSlug ? ({ returns: "returns-refunds", disclaimer: "medical-disclaimer" } as Record<string, string>)[pageSlug] || (["privacy", "terms", "shipping", "cancellation", "damaged-items", "stock-restock", "faq", "contact", "about"].includes(pageSlug) ? pageSlug : "") : "";
+  const conditionsQuery = useQuery({ queryKey: ["conditions"], queryFn: async ({ signal }) => (await apiGet<CatalogCondition[]>("/conditions", signal)).data, enabled: location.pathname.startsWith("/conditions/") });
+  const condition = conditionsQuery.data?.find((item) => item.id === pageSlug);
+  const conditionProducts = useQuery({ queryKey: ["condition-products", pageSlug], queryFn: async ({ signal }) => (await apiGet<CatalogProduct[]>(`/products?condition=${encodeURIComponent(pageSlug)}&per_page=12`, signal)).data, enabled: !!condition });
   const articleQuery = useQuery({ queryKey: ["article", articleSlug], queryFn: async ({ signal }) => (await apiGet<CatalogArticle>(`/content/articles/${encodeURIComponent(articleSlug)}`, signal)).data, enabled: !!articleSlug });
-  const articlesQuery = useQuery({ queryKey: ["articles"], queryFn: async ({ signal }) => (await apiGet<CatalogArticle[]>("/content/articles", signal)).data, enabled: slug === "learn" });
-  const title = condition?.name || (slug === "learn" ? "A little knowledge goes a long way" : slug === "about" ? "Our approach" : slug === "faq" ? "Frequently asked questions" : slug === "contact" ? "Contact HealthBridge" : slug === "disclaimer" ? "Medical disclaimer" : slug?.replaceAll("-", " ").replace(/^./, (x) => x.toUpperCase()) || "HealthBridge");
-  return <main className="wrap page"><div className="crumb">Home <span>/</span> {title}</div><SectionHeading tag="HEALTHBRIDGE" title={articleQuery.data?.title || title} text={condition?.description}/>{slug === "learn" ? <div className="article-list">{articlesQuery.data?.map((article) => <article key={article.slug}><span className="eyebrow">EDUCATIONAL CONTENT · {article.reading_minutes} MIN READ</span><h2>{article.title}</h2><p>{article.summary}</p><Link className="text-link" to={`/learn/${article.slug}`}>Read article <ArrowRight size={16}/></Link></article>)}</div> : condition ? <div className="content-panel"><p>{condition.description}</p><p>Explore product details and educational information. This page does not replace medical advice.</p>{conditionProducts.isLoading ? <p role="status">Loading products…</p> : conditionProducts.data?.length ? <div className="product-grid">{conditionProducts.data.map((item) => <ProductCard key={item.id} p={productCard(item)}/>)}</div> : <p>No products are currently associated with this category.</p>}<Link className="btn btn-primary" to="/finder">Explore the product finder <ArrowRight size={17}/></Link><Disclaimer/></div> : articleSlug && articleQuery.data ? <article className="content-panel"><p>{articleQuery.data.summary}</p><div>{articleQuery.data.body}</div><p className="muted">Author: {articleQuery.data.author || "HealthBridge"}{articleQuery.data.reviewed_by ? ` · Reviewed by ${articleQuery.data.reviewed_by}` : ""}</p><Disclaimer/></article> : articleSlug && articleQuery.isLoading ? <p role="status">Loading article…</p> : articleSlug && articleQuery.isError ? <p role="alert">This article is unavailable.</p> : <div className="content-panel"><p>HealthBridge content is managed by the store team. Support details and policy information will be published after merchant review.</p><Disclaimer/></div>}</main>;
+  const policyQuery = useQuery({ queryKey: ["policy", policySlug], queryFn: async ({ signal }) => (await apiGet<CatalogPolicy>(`/content/policies/${encodeURIComponent(policySlug)}`, signal)).data, enabled: !!policySlug });
+  const articlesQuery = useQuery({ queryKey: ["articles"], queryFn: async ({ signal }) => (await apiGet<CatalogArticle[]>("/content/articles", signal)).data, enabled: pageSlug === "learn" });
+  const title = condition?.name || policyQuery.data?.title || (pageSlug === "learn" ? "A little knowledge goes a long way" : pageSlug.replaceAll("-", " ").replace(/^./, (x: string) => x.toUpperCase()) || "HealthBridge");
+  return <main className="wrap page"><div className="crumb">Home <span>/</span> {title}</div><SectionHeading tag="HEALTHBRIDGE" title={articleQuery.data?.title || title} text={condition?.description}/>{pageSlug === "learn" ? <><div className="article-list">{articlesQuery.data?.map((article) => <article key={article.slug}><span className="eyebrow">EDUCATIONAL CONTENT · {article.reading_minutes} MIN READ</span><h2>{article.title}</h2><p>{article.summary}</p><Link className="text-link" to={`/learn/${article.slug}`}>Read article <ArrowRight size={16}/></Link></article>)}</div><Disclaimer/></> : condition ? <div className="content-panel"><p>{condition.description}</p><p>Explore product details and educational information. This page does not replace medical advice.</p>{conditionProducts.isLoading ? <p role="status">Loading products…</p> : conditionProducts.data?.length ? <div className="product-grid">{conditionProducts.data.map((item) => <ProductCard key={item.id} p={productCard(item)}/>)}</div> : <p>No products are currently associated with this category.</p>}<Link className="btn btn-primary" to="/finder">Explore the product finder <ArrowRight size={17}/></Link><Disclaimer/></div> : articleSlug && articleQuery.data ? <article className="content-panel"><p>{articleQuery.data.summary}</p><div>{articleQuery.data.body}</div><p className="muted">Author: {articleQuery.data.author || "HealthBridge"}{articleQuery.data.reviewed_by ? ` · Reviewed by ${articleQuery.data.reviewed_by}` : ""}</p><Disclaimer/></article> : articleSlug && articleQuery.isLoading ? <p role="status">Loading article…</p> : articleSlug && articleQuery.isError ? <p role="alert">This article is unavailable.</p> : policySlug && policyQuery.isLoading ? <p role="status">Loading page…</p> : policySlug && policyQuery.data ? <article className="content-panel"><p className="muted">{policyQuery.data.published ? `Reviewed by ${policyQuery.data.reviewed_by}` : "Draft content for merchant completion and review. This is not a final policy."}</p><div className="policy-body">{policyQuery.data.body}</div></article> : policySlug && policyQuery.isError ? <p role="alert">This page is unavailable.</p> : <div className="content-panel"><p>This page has no published content.</p></div>}</main>;
 }
 
 function Checkout() {
   const { items } = useCart();
   const catalog = useFreshCartCatalog();
+  const storeConfig = useStoreConfig();
+  const shippingNotice = storeConfig.data
+    ? storeConfig.data.shipping_configured
+      ? "A shipping fee is applied to your order in hosted checkout. Shipping coverage and rates are set by the store."
+      : "Shipping is not yet calculated for this store, so checkout is unavailable. Please contact support for current delivery options."
+    : "Checking shipping availability…";
   const [savedAddresses, setSavedAddresses] = useState<{id:number;name:string;line1:string;city:string;country:string;is_default:boolean}[]>([]);
   const [selectedAddress, setSelectedAddress] = useState("");
   const [loading, setLoading] = useState(false);
@@ -844,7 +870,7 @@ function Checkout() {
           )}
           <button
             className="btn btn-accent full"
-            disabled={loading || items.length === 0 || catalog.loading || catalog.unavailable}
+            disabled={loading || items.length === 0 || catalog.loading || catalog.unavailable || (storeConfig.isSuccess && !storeConfig.data.shipping_configured)}
           >
             {loading ? "Connecting securely…" : catalog.loading ? "Checking current prices…" : "Continue to secure payment"}
             <ArrowRight />
@@ -868,7 +894,13 @@ function Checkout() {
             <span>Subtotal</span>
             <b>{formatPrice(subtotal, items[0]?.product.currency)}</b>
           </div>
-          <p>Shipping and applicable taxes calculated at payment.</p>
+          <p>{shippingNotice}</p>
+          {storeConfig.data && !storeConfig.data.shipping_configured && (
+            <p className="checkout-error" role="alert">
+              Shipping is not yet calculated. This store cannot accept orders until shipping is configured.
+            </p>
+          )}
+          <p>Taxes are not calculated automatically. Any applicable taxes are confirmed by the store team before any charge is finalized.</p>
           <Disclaimer />
         </aside>
       </form>
@@ -909,11 +941,14 @@ export default function App() {
         <Route path="/contact" element={<ContentPage />} />
         <Route path="/shipping" element={<ContentPage />} />
         <Route path="/returns" element={<ContentPage />} />
+        <Route path="/cancellation" element={<ContentPage />} />
+        <Route path="/damaged-items" element={<ContentPage />} />
+        <Route path="/stock-restock" element={<ContentPage />} />
         <Route path="/privacy" element={<ContentPage />} />
         <Route path="/terms" element={<ContentPage />} />
         <Route path="/disclaimer" element={<ContentPage />} />
         <Route path="/track" element={<TrackOrderPage />} />
-        <Route path="/order-confirmation" element={<ContentPage />} />
+        <Route path="/order-confirmation" element={<OrderConfirmationPage />} />
         <Route path="/account" element={<AccountPage />} />
         <Route path="/account/orders" element={<AccountPage />} />
         <Route path="/account/orders/:number" element={<OrderDetailPage />} />
@@ -926,7 +961,7 @@ export default function App() {
       <Footer />
       <a
         className="whatsapp"
-        href={import.meta.env.VITE_WHATSAPP_URL || "https://wa.me/"}
+        href={import.meta.env.VITE_WHATSAPP_URL || "/contact"}
         aria-label="Chat with HealthBridge support"
       >
         <MessageCircle size={20} />
