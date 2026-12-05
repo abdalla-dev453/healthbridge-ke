@@ -14,6 +14,7 @@ Base URL: `/api/v1`. Success responses use `{data, meta, error}`; errors use the
 | GET | `/categories`, `/conditions` | Public | Catalog taxonomies |
 | POST | `/quiz` | Public | Save general product preferences |
 | GET | `/content/articles`, `/content/articles/:slug` | Public | Education content |
+| GET | `/content/policies`, `/content/policies/:slug` | Public | Editable policy/support pages, including clearly labeled unpublished drafts |
 | POST | `/checkout/session` | Public | Create hosted Stripe Checkout session |
 | POST | `/webhooks/stripe` | Stripe signature | Process payment completion idempotently |
 | GET | `/orders` | Customer | Account order history |
@@ -42,10 +43,11 @@ Base URL: `/api/v1`. Success responses use `{data, meta, error}`; errors use the
 | DELETE | `/admin/reviews/:id` | Admin/manager | Delete a review |
 | GET/POST/PATCH/DELETE | `/admin/discounts`, `/admin/discounts/:id` | Admin/manager | Percentage/fixed discounts, use limits, expiry, product eligibility |
 | GET/POST/PATCH/DELETE | `/admin/content`, `/admin/content/:key` | Admin/manager | Articles, conditions, FAQs, banners, homepage content |
+| GET/POST/PATCH/DELETE | `/admin/policies`, `/admin/policies/:slug` | Admin/manager | Editable policy and support drafts with a publish gate |
 | GET/POST/PATCH | `/admin/staff`, `/admin/staff/:id` | Admin | Staff accounts and admin/manager/support roles |
 | GET | `/admin/audit` | Admin | Paginated sensitive-action audit trail |
 
-Admin accounts are provisioned using `flask --app wsgi:app create-admin`; public staff registration is not available. Every admin endpoint requires a valid JWT and an active staff role. Content blocks, discount metadata/redemptions, and medical-claim flags use the existing `SiteSetting` JSON store. The current conversion-rate KPI is explicitly unavailable until analytics tracking exists.
+Admin accounts are provisioned using `flask --app wsgi:app create-admin`; public staff registration is not available. Every admin endpoint requires a valid JWT and an active staff role. Policy content is stored in `PolicyContent`; publishing fails while uppercase bracket placeholders remain or a merchant reviewer is missing. Other CMS blocks, discount metadata/redemptions, and supplemental medical-claim flags use the existing `SiteSetting` JSON store. The current conversion-rate KPI is explicitly unavailable until analytics tracking exists.
 
 Catalog supports `q`, `category`, `condition`, `page` and `per_page` (capped at 50). Production should use shared gateway rate limiting, structured request logging, and generated API contracts. Review operator access regularly.
 

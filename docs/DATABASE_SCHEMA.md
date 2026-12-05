@@ -1,6 +1,6 @@
 # HealthBridge database schema
 
-SQLAlchemy model definitions are in `backend/app/models/__init__.py`. The reviewed baseline Alembic revision is `backend/migrations/versions/919223e36a07_initial_healthbridge_schema.py`. Use migrations to create/update every non-test database; `db.create_all()` is used only by the isolated API test fixture.
+SQLAlchemy model definitions are in `backend/app/models/__init__.py`. The checked-in Alembic history starts at `919223e36a07_initial_healthbridge_schema.py` and includes customer-order, review-photo, and policy-content revisions. Use migrations to create/update every non-test database; `db.create_all()` is used only by the isolated API test fixture.
 
 ## Tables and relationships
 
@@ -9,12 +9,12 @@ SQLAlchemy model definitions are in `backend/app/models/__init__.py`. The review
 | Identity | `user`, `role`, `address` | A user can own addresses and orders. `role` is currently a standalone lookup table; runtime RBAC still uses `user.role` strings. Address deletion follows user deletion. |
 | Catalog | `category`, `condition`, `product`, `product_condition`, `product_image`, `product_variant`, `ingredient`, `product_ingredient`, `inventory` | Products optionally belong to categories; products and conditions are many-to-many through `product_condition`; images/variants belong to products; product ingredients are many-to-many; one inventory row per product. The current checkout reads/writes `product.stock`, so `inventory.quantity` is not yet the canonical checkout stock. |
 | Commerce | `order`, `order_item`, `payment`, `shipment`, `discount_code`, `cart`, `cart_item` | Orders optionally link to a user and own line items, payments and shipments. Items optionally retain a product reference while snapshotting product name/price. One payment per order is constrained. Cart can belong to a user or guest session and has unique product items. |
-| Engagement | `review`, `wishlist_item`, `referral`, `quiz_submission` | Reviews link user/product/order; a verified order/product/user can have one review. Wishlist user/product pairs are unique. Referrals reference the referrer. Quiz answers are stored as JSON. |
-| Education/operations | `article`, `article_category`, `email_template`, `email_event`, `site_setting`, `audit_log` | Articles can be categorized; email events and audit logs can optionally retain a user/actor link; `site_setting` is a generic JSON key/value store used by several current workflows. |
+| Engagement | `review`, `wishlist_item`, `referral`, `quiz_submission` | Reviews link user/product/order; a verified order/product/user can have one review. Optional review images use random server-generated filenames and are exposed publicly only after approval. Wishlist user/product pairs are unique. Quiz answers are stored as JSON preferences, not diagnosis fields. |
+| Education/operations | `article`, `article_category`, `policy_content`, `email_template`, `email_event`, `site_setting`, `audit_log` | Articles can be categorized. `policy_content` stores editable legal/help drafts and reviewer/published state; seed rows remain unpublished. Email events and audit logs can optionally retain a user/actor link; `site_setting` remains a generic JSON key/value store for supplemental CMS and workflow data. |
 
 ## Integrity and indexing
 
-- Unique: user email, category/condition names and slugs, product SKU and slug, order number and Stripe session ID, payment provider reference and order ID, discount code, referral code, article slug, role/ingredient/template/setting keys, product-variant SKU, cart session/user key, cart item pair, review `(order_id, product_id, user_id)`, article/category pair and wishlist pair.
+- Unique: user email, category/condition names and slugs, product SKU and slug, order number and Stripe session ID, payment provider reference and order ID, discount code, referral code, article and policy slugs, role/ingredient/template/setting keys, product-variant SKU, cart session/user key, cart item pair, review `(order_id, product_id, user_id)`, article/category pair and wishlist pair.
 - Checks: supported user roles; nonnegative product/order/payment/variant prices and inventory; positive line/cart quantities; rating 1–5; country/currency string lengths; discount percent/fixed-value range and exclusive type; inventory reserved quantity not greater than quantity; positive article reading time; nonnegative product image position; cart owner present.
 - Timestamps use timezone-aware SQLAlchemy datetime columns, application UTC defaults and database `now()` insert defaults. `updated_at` gets the application-side SQLAlchemy `onupdate`; no database trigger updates it for direct SQL writes.
 - Frequently filtered foreign keys and query fields have indexes. Composite indexes cover published product/name, order status/date, review product/status, email-event type/date and audit entity/action by date.
@@ -57,6 +57,6 @@ APP_ENV=development DATABASE_URL="$HEALTHBRIDGE_TEST_DATABASE_URL" \
   .venv/bin/flask --app wsgi:app seed
 ```
 
-Expected seed counts after both runs are: 4 categories, 7 conditions, 4 products, 8 articles and 0 users (seed deliberately does not create accounts). The API test suite asserts those counts after two seed calls and checks a representative database constraint.
+Expected seed counts after both runs are: 4 categories, 7 conditions, 4 products, 8 articles, 11 unpublished policy/support drafts, and 0 users (seed deliberately does not create accounts). The API test suite asserts these counts after two seed calls and checks database constraints and policy publishing rules.
 
-**Data integrity note:** `SiteSetting` remains a generic JSON store, and `Product.stock` and `Inventory.quantity` remain parallel fields. Orders also do not yet persist Stripe-collected shipping addresses or explicit tax/discount columns. These are known follow-up model changes for the order/customer workstream; do not infer fulfillment readiness from this baseline migration.
+`SiteSetting` remains a generic JSON store for supplemental CMS and workflow data. `Product.stock` and `Inventory.quantity` remain parallel fields; checkout currently uses `Product.stock` as its inventory source.

@@ -109,6 +109,86 @@ export function OrderDetailPage() {
   return <main className="lifecycle-page"><section className="lifecycle-card"><span className="lifecycle-eyebrow">ORDER DETAILS</span><h1>Look up {number}</h1>{error&&<p role="alert" className="lifecycle-error">{error}</p>}{token?<p role="status">Loading your order…</p>:<><p>Enter the checkout email used for this guest order.</p><form className="lifecycle-form" onSubmit={lookup}><label>Checkout email<input name="email" type="email" required autoComplete="email"/></label><button className="lifecycle-button" disabled={busy}>{busy?"Looking up…":"View order"}</button></form></>}</section></main>;
 }
 
+type ConfirmationState = "processing" | "successful" | "pending" | "failed" | "invalid" | "not_found";
+type ConfirmationOrder = {
+  number: string; status: string; confirmation: ConfirmationState; currency: string;
+  subtotal_cents: number; discount_cents: number; tax_cents: number; shipping_cents: number;
+  total_cents: number; email: string;
+  items: { name: string; quantity: number; unit_price_cents: number }[];
+  tracking_number: string | null; carrier: string | null; tracking_url: string | null;
+};
+
+const CONFIRMATION_COPY: Record<ConfirmationState, { title: string; body: string; tone: "info" | "success" | "error" }> = {
+  processing: { title: "Payment processing", body: "We are confirming your payment. This page updates when the payment completes; you do not need to do anything.", tone: "info" },
+  successful: { title: "Payment successful", body: "Your payment has been confirmed and your order is recorded.", tone: "success" },
+  pending: { title: "Payment pending", body: "Your payment is still being confirmed. The order status will update automatically once the payment provider reports the final result.", tone: "info" },
+  failed: { title: "Payment failed", body: "This payment did not complete. You have not been charged for a failed payment. You can start a new checkout from your bag.", tone: "error" },
+  invalid: { title: "Missing checkout session", body: "No checkout session reference was provided, so we cannot show an order confirmation. If you completed a payment, check your email for the order confirmation.", tone: "error" },
+  not_found: { title: "Order not found", body: "We could not find an order for this checkout session. If you completed a payment, check your email for the order confirmation or contact support.", tone: "error" },
+};
+
+function confirmationMoney(value: number, currency: string) {
+  return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(value / 100);
+}
+
+export function OrderConfirmationPage() {
+  const [params] = useSearchParams();
+  const sessionId = params.get("session_id") || "";
+  const [state, setState] = useState<ConfirmationState | null>(sessionId ? null : "invalid");
+  const [order, setOrder] = useState<ConfirmationOrder | null>(null);
+  const [paymentStatus, setPaymentStatus] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [attempts, setAttempts] = useState(0);
+  useEffect(() => {
+    if (!sessionId) { setState("invalid"); return; }
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    request<{ order: ConfirmationOrder; payment_status: string }>(
+      `/checkout/verify?session_id=${encodeURIComponent(sessionId)}`,
+    ).then((result) => {
+      if (!active) return;
+      setOrder(result.order);
+      setPaymentStatus(result.payment_status);
+      setState(result.order.confirmation);
+      setError("");
+      if (result.order.confirmation === "processing" && attempts < 5) {
+        timer = setTimeout(() => setAttempts((n) => n + 1), 4000);
+      }
+    }).catch(() => {
+      if (!active) return;
+      setState("not_found");
+      setError("We could not verify this checkout session right now.");
+    });
+    return () => { active = false; if (timer) clearTimeout(timer); };
+  }, [sessionId, attempts]);
+  const copy = CONFIRMATION_COPY[state ?? "invalid"];
+  return <LifecycleCard title={copy.title}>
+    <p role={copy.tone === "error" ? "alert" : "status"}>{copy.body}</p>
+    {error && <p className="lifecycle-error" role="alert">{error}</p>}
+    {order && <section className="lifecycle-panel">
+      <h2>Order {order.number}</h2>
+      <p>Status: <strong>{order.status.replaceAll("_", " ")}</strong>{paymentStatus ? ` · Payment: ${paymentStatus.replaceAll("_", " ")}` : ""}</p>
+      <ul>
+        {order.items.map((item, index) => (
+          <li key={`${item.name}-${index}`}>{item.name} × {item.quantity} — {confirmationMoney(item.unit_price_cents * item.quantity, order.currency)}</li>
+        ))}
+      </ul>
+      <dl className="lifecycle-totals">
+        <div><dt>Subtotal</dt><dd>{confirmationMoney(order.subtotal_cents, order.currency)}</dd></div>
+        {order.discount_cents > 0 && <div><dt>Discount</dt><dd>−{confirmationMoney(order.discount_cents, order.currency)}</dd></div>}
+        <div><dt>Shipping</dt><dd>{confirmationMoney(order.shipping_cents, order.currency)}</dd></div>
+        <div><dt>Tax</dt><dd>{confirmationMoney(order.tax_cents, order.currency)}</dd></div>
+        <div><dt>Total</dt><dd><strong>{confirmationMoney(order.total_cents, order.currency)}</strong></dd></div>
+      </dl>
+      <p>A confirmation email has been sent to {order.email}.</p>
+      <Link className="lifecycle-button secondary" to="/track">Track this order</Link>
+      {(order.tracking_number || order.tracking_url) && <p>{order.carrier ? `${order.carrier}: ` : ""}{order.tracking_number} {order.tracking_url && <a href={order.tracking_url} target="_blank" rel="noreferrer">Open carrier tracking</a>}</p>}
+    </section>}
+    {(state === "processing" || state === "pending") && <p role="status">Checking again shortly…</p>}
+    <p className="lifecycle-card-footer">Need support? <Link to="/contact">Contact HealthBridge</Link></p>
+  </LifecycleCard>;
+}
+
 export function TrackOrderPage() {
   const [order,setOrder]=useState<{number:string;status:string;tracking_number:string|null;carrier:string|null;tracking_url:string|null}|null>(null);const [error,setError]=useState("");const [busy,setBusy]=useState(false);
   async function submit(event:FormEvent<HTMLFormElement>){event.preventDefault();setBusy(true);setError("");const form=new FormData(event.currentTarget);try{setOrder(await request("/orders/track",{method:"POST",body:JSON.stringify({number:form.get("number"),email:form.get("email")})}));}catch(e){setError(e instanceof Error?e.message:"Could not find that order.");}finally{setBusy(false);}}

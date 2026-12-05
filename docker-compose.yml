@@ -5,24 +5,49 @@ services:
       POSTGRES_DB: healthbridge
       POSTGRES_USER: healthbridge
       POSTGRES_PASSWORD: healthbridge
-    ports: ["5432:5432"]
-    volumes: ["healthbridge_data:/var/lib/postgresql/data"]
+    ports:
+      - "5432:5432"
+    volumes:
+      - healthbridge_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U healthbridge"]
+      test: ["CMD-SHELL", "pg_isready -U healthbridge -d healthbridge"]
       interval: 5s
       timeout: 5s
       retries: 10
+
   backend:
     build: ./backend
-    env_file: ./backend/.env
     environment:
+      APP_ENV: development
+      SECRET_KEY: local-development-only-secret
+      JWT_SECRET_KEY: local-development-only-jwt-secret
       DATABASE_URL: postgresql+psycopg://healthbridge:healthbridge@db:5432/healthbridge
-    ports: ["5000:5000"]
+      FRONTEND_ORIGIN: http://localhost:5173
+      RATELIMIT_STORAGE_URI: memory://
+      EMAIL_PROVIDER: console
+      EMAIL_FROM: dev@example.invalid
+      FRONTEND_BASE_URL: http://localhost:5173
+      REVIEW_UPLOAD_DIR: /var/lib/healthbridge/review-uploads
+    ports:
+      - "5000:5000"
+    volumes:
+      - healthbridge_review_uploads:/var/lib/healthbridge/review-uploads
     depends_on:
-      db: {condition: service_healthy}
+      db:
+        condition: service_healthy
+
   frontend:
-    build: ./frontend
-    ports: ["5173:5173"]
-    depends_on: [backend]
+    build:
+      context: ./frontend
+      target: development
+    environment:
+      VITE_API_URL: http://localhost:5000/api/v1
+      VITE_WHATSAPP_URL: ""
+    ports:
+      - "5173:5173"
+    depends_on:
+      - backend
+
 volumes:
   healthbridge_data:
+  healthbridge_review_uploads:

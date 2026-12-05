@@ -1,6 +1,7 @@
 from .data import CONDITIONS,PRODUCTS,ARTICLES
+from .policies import POLICIES
 from ..extensions import db
-from ..models import Category,Condition,Product,Article
+from ..models import Category,Condition,Product,Article,PolicyContent
 
 def seed():
     for name,slug,desc in CONDITIONS:
@@ -16,4 +17,6 @@ def seed():
     for title in ARTICLES:
         slug=title.lower().replace('&','and').replace(' ','-').replace(',','')
         if not Article.query.filter_by(slug=slug).first(): db.session.add(Article(title=title,slug=slug,summary='A practical, plain-language guide to everyday wellness.',body='This educational article offers general information to help you have more informed conversations about your everyday wellness. Individual needs vary. Talk to a qualified healthcare professional for advice about your situation.'))
+    for slug,title,body in POLICIES:
+        if not PolicyContent.query.filter_by(slug=slug).first(): db.session.add(PolicyContent(slug=slug,title=title,body=body,published=False))
     db.session.commit()

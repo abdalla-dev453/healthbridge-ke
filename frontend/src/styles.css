@@ -1681,3 +1681,4 @@ footer {
     font-size: 36px;
   }
 }
+.policy-body{white-space:pre-wrap;line-height:1.75;color:var(--ink)}

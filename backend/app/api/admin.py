@@ -5,6 +5,7 @@ import csv
 import io
 import math
 import os
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -29,6 +30,7 @@ from ..models import (
     Order,
     OrderItem,
     Payment,
+    PolicyContent,
     Product,
     ProductImage,
     ProductVariant,
@@ -784,6 +786,72 @@ def delete_content(content_key: str):
     setting = SiteSetting.query.filter_by(key=content_key).first_or_404()
     audit(actor, "content.delete", "CMS", setting.key); db.session.delete(setting); db.session.commit()
     return response({"id": content_key, "deleted": True})
+
+
+def policy_publish_error(data: dict[str, Any]) -> str | None:
+    if data.get("published") is not True:
+        return None
+    if re.search(r"\[[A-Z][A-Z0-9 _-]*\]", str(data.get("body", ""))):
+        return "Replace all bracketed merchant placeholders before publishing this policy."
+    if not str(data.get("reviewed_by", "")).strip():
+        return "Record the merchant reviewer before publishing this policy."
+    return None
+
+
+def policy_row(row: PolicyContent) -> dict[str, Any]:
+    return {"id": row.slug, "type": "policy", "slug": row.slug, "title": row.title,
+            "body": row.body, "published": row.published, "reviewed_by": row.reviewed_by,
+            "updated_at": row.updated_at.isoformat()}
+
+
+@admin_bp.get("/policies")
+@permit("content")
+def list_policies():
+    return response([policy_row(row) for row in PolicyContent.query.order_by(PolicyContent.title).all()])
+
+
+@admin_bp.post("/policies")
+@permit("content")
+def create_policy():
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict): return error("A JSON policy object is required.")
+    slug = data.get("slug"); title = data.get("title"); body = data.get("body")
+    if not isinstance(slug, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug): return error("Enter a lowercase policy slug using letters, numbers, and hyphens.")
+    if not isinstance(title, str) or not title.strip() or len(title) > 180 or not isinstance(body, str) or not body.strip(): return error("Policy title and body are required.")
+    if "published" in data and not isinstance(data["published"], bool): return error("published must be a boolean.")
+    if "reviewed_by" in data and (not isinstance(data["reviewed_by"], str) or len(data["reviewed_by"]) > 120): return error("Policy reviewer is invalid.")
+    if PolicyContent.query.filter_by(slug=slug).first(): return error("A policy with that slug already exists.", 409)
+    publish_error = policy_publish_error(data)
+    if publish_error: return error(publish_error, 409)
+    row = PolicyContent(slug=slug, title=title.strip(), body=body.strip(), published=data.get("published", False), reviewed_by=str(data.get("reviewed_by", "")).strip())
+    db.session.add(row); db.session.flush(); audit(current_admin(), "policy.create", "PolicyContent", row.slug)
+    db.session.commit(); return response(policy_row(row), status=201)
+
+
+@admin_bp.patch("/policies/<slug>")
+@permit("content")
+def update_policy(slug: str):
+    row = PolicyContent.query.filter_by(slug=slug).first_or_404(); data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict): return error("A JSON policy object is required.")
+    if "title" in data and (not isinstance(data["title"], str) or not data["title"].strip() or len(data["title"]) > 180): return error("Policy title is invalid.")
+    if "body" in data and (not isinstance(data["body"], str) or not data["body"].strip()): return error("Policy body cannot be blank.")
+    if "published" in data and not isinstance(data["published"], bool): return error("published must be a boolean.")
+    if "reviewed_by" in data and (not isinstance(data["reviewed_by"], str) or len(data["reviewed_by"]) > 120): return error("Policy reviewer is invalid.")
+    proposed = {"body": data.get("body", row.body), "published": data.get("published", row.published), "reviewed_by": data.get("reviewed_by", row.reviewed_by)}
+    publish_error = policy_publish_error(proposed)
+    if publish_error: return error(publish_error, 409)
+    for key in ("title", "body", "published", "reviewed_by"):
+        if key in data: setattr(row, key, data[key].strip() if isinstance(data[key], str) else data[key])
+    audit(current_admin(), "policy.update", "PolicyContent", row.slug, {"published": row.published})
+    db.session.commit(); return response(policy_row(row))
+
+
+@admin_bp.delete("/policies/<slug>")
+@permit("content")
+def unpublish_policy(slug: str):
+    row = PolicyContent.query.filter_by(slug=slug).first_or_404(); row.published = False
+    audit(current_admin(), "policy.unpublish", "PolicyContent", row.slug); db.session.commit()
+    return response(policy_row(row))
 
 
 @admin_bp.get("/staff")
