@@ -1,0 +1,54 @@
+# Local secrets and environment files. Keep example templates tracked.
+.env
+.env.*
+!.env.example
+!**/.env.example
+backend/.env
+frontend/.env
+backend/.env.*
+frontend/.env.*
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+backend/.venv/
+instance/
+.pytest_cache/
+*.tsbuildinfo
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+
+# JavaScript and generated frontend output
+node_modules/
+frontend/node_modules/
+dist/
+frontend/dist/
+build/
+**/build/
+out/
+*.out.js
+*.out.d.ts
+coverage/
+
+# Logs and temporary files
+*.log
+logs/
+tmp/
+temp/
+*.pid
+
+# Operating system files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Editors and IDEs
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
