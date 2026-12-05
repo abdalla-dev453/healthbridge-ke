@@ -133,7 +133,8 @@ def test_customer_order_details_and_guest_lookup(client, app):
 
 
 def test_seed_is_idempotent_and_catalog_contract(client, app):
-    from app.models import Article, Category, Condition, Product
+    from app.models import Article, Category, Condition, PolicyContent, Product
+    from app.seed.policies import POLICIES
 
     with app.app_context():
         seed()
@@ -142,6 +143,8 @@ def test_seed_is_idempotent_and_catalog_contract(client, app):
         assert Condition.query.count() == 7
         assert Product.query.count() == 4
         assert Article.query.count() == 8
+        assert PolicyContent.query.count() == len(POLICIES)
+        assert PolicyContent.query.filter_by(published=True).count() == 0
         assert User.query.count() == 0
 
     response = client.get("/api/v1/products")
@@ -163,6 +166,29 @@ def test_seed_is_idempotent_and_catalog_contract(client, app):
     assert prices == sorted(prices, reverse=True)
     assert sorted_response.json["meta"] == {"page": 1, "per_page": 2, "total": 4, "pages": 2}
     assert client.get("/api/v1/products?sort=unknown").status_code == 400
+
+
+def test_policy_drafts_are_editable_and_cannot_publish_unresolved_placeholders(client, app):
+    token = _staff_token(client, app)
+    headers = {"Authorization": f"Bearer {token}"}
+    with app.app_context():
+        seed()
+    rows = client.get("/api/v1/admin/policies", headers=headers)
+    assert rows.status_code == 200
+    assert rows.json["data"]
+    privacy = next(row for row in rows.json["data"] if row["slug"] == "privacy")
+    assert privacy["published"] is False
+    blocked = client.patch(f"/api/v1/admin/policies/{privacy['slug']}", headers=headers,
+                           json={"published": True, "reviewed_by": "Merchant reviewer"})
+    assert blocked.status_code == 409
+    ready = client.patch(f"/api/v1/admin/policies/{privacy['slug']}", headers=headers,
+                         json={"body": "Merchant approved privacy copy.", "published": True,
+                               "reviewed_by": "Merchant reviewer"})
+    assert ready.status_code == 200
+    public = client.get("/api/v1/content/policies/privacy")
+    assert public.status_code == 200
+    assert public.json["data"]["published"] is True
+    assert public.json["data"]["body"] == "Merchant approved privacy copy."
 
 
 def test_database_rejects_negative_product_inventory(app):
@@ -399,6 +425,7 @@ def test_checkout_uses_server_prices_shipping_and_discount_once(client, app, mon
     monkeypatch.setenv("STRIPE_SUCCESS_URL", "https://store.example/order-confirmation")
     monkeypatch.setenv("STRIPE_CANCEL_URL", "https://store.example/cart")
     monkeypatch.setenv("STRIPE_ALLOWED_COUNTRIES", "US,GB,CA")
+    monkeypatch.setenv("SHIPPING_CONFIGURED", "true")
     monkeypatch.setenv("SHIPPING_AMOUNT_CENTS", "500")
     captured = {}
     fake_session = SimpleNamespace(
@@ -478,6 +505,7 @@ def test_seeded_product_checkout_and_webhook_fulfillment_are_idempotent(client, 
     monkeypatch.setenv("STRIPE_SUCCESS_URL", "https://store.example/order-confirmation")
     monkeypatch.setenv("STRIPE_CANCEL_URL", "https://store.example/cart")
     monkeypatch.setenv("STRIPE_ALLOWED_COUNTRIES", "US,GB,CA")
+    monkeypatch.setenv("SHIPPING_CONFIGURED", "true")
     monkeypatch.setenv("SHIPPING_AMOUNT_CENTS", "0")
     captured = {}
     fake_session = SimpleNamespace(id="cs_seeded_product", url="https://stripe.example/seeded", status="open")
@@ -510,6 +538,161 @@ def test_seeded_product_checkout_and_webhook_fulfillment_are_idempotent(client, 
         process_stripe_event(event)
         assert order.status == "paid"
         assert db.session.get(Product, product_id).stock == original_stock - 2
+
+
+def test_store_config_reports_shipping_and_tax_truthfully(client, app, monkeypatch):
+    monkeypatch.delenv("SHIPPING_CONFIGURED", raising=False)
+    response = client.get("/api/v1/store-config")
+    assert response.status_code == 200
+    assert response.json["data"] == {
+        "shipping_configured": False,
+        "tax_calculated": False,
+        "tax_note": "Taxes are not calculated automatically. Applicable taxes are confirmed by the store team before any charge.",
+    }
+    monkeypatch.setenv("SHIPPING_CONFIGURED", "true")
+    configured = client.get("/api/v1/store-config")
+    assert configured.json["data"]["shipping_configured"] is True
+    assert configured.json["data"]["tax_calculated"] is False
+
+
+def test_checkout_requires_explicit_shipping_configuration(client, app, monkeypatch):
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_mock")
+    monkeypatch.setenv("STRIPE_SUCCESS_URL", "https://store.example/order-confirmation")
+    monkeypatch.setenv("STRIPE_CANCEL_URL", "https://store.example/cart")
+    monkeypatch.setenv("STRIPE_ALLOWED_COUNTRIES", "US")
+    monkeypatch.delenv("SHIPPING_CONFIGURED", raising=False)
+    with app.app_context():
+        from app.models import Category, Product
+        category = Category.query.filter_by(slug="shipping-config-test").first()
+        if category is None:
+            category = Category(name="Shipping config test", slug="shipping-config-test")
+            db.session.add(category)
+            db.session.flush()
+        if Product.query.filter_by(slug="shipping-config-product").first() is None:
+            db.session.add(Product(sku="SHIP-1", name="Ship test", slug="shipping-config-product",
+                                   description="Test", price_cents=500, stock=5,
+                                   category_id=category.id, countries="US"))
+            db.session.commit()
+    blocked = client.post("/api/v1/checkout/session", json={
+        "idempotency_key": "shipping-unconfigured-key", "email": "buyer@example.com",
+        "items": [{"product_id": "shipping-config-product", "quantity": 1}],
+    })
+    assert blocked.status_code == 503
+    assert "Shipping has not been configured" in blocked.json["error"]["message"]
+
+
+def test_checkout_requires_explicit_country_configuration(client, app, monkeypatch):
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_mock")
+    monkeypatch.setenv("STRIPE_SUCCESS_URL", "https://store.example/order-confirmation")
+    monkeypatch.setenv("STRIPE_CANCEL_URL", "https://store.example/cart")
+    monkeypatch.setenv("SHIPPING_CONFIGURED", "true")
+    monkeypatch.delenv("STRIPE_ALLOWED_COUNTRIES", raising=False)
+    blocked = client.post("/api/v1/checkout/session", json={
+        "idempotency_key": "countries-unconfigured-key", "email": "buyer@example.com",
+        "items": [{"product_id": "anything", "quantity": 1}],
+    })
+    assert blocked.status_code == 503
+    assert "Shipping countries have not been configured" in blocked.json["error"]["message"]
+
+
+def test_verify_completed_session_reports_success(client, app, monkeypatch):
+    from types import SimpleNamespace
+    import stripe
+
+    _create_checkout_order(app)
+    with app.app_context():
+        from app.models import Order
+        db.session.get(Order, Order.query.filter_by(number="HB-TEST-ORDER").one().id).status = "paid"
+        db.session.commit()
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_mock")
+    monkeypatch.setattr(stripe.checkout.Session, "retrieve", lambda _sid: SimpleNamespace(id="cs_test_order", payment_status="paid"))
+    response = client.get("/api/v1/checkout/verify", query_string={"session_id": "cs_test_order"})
+    assert response.status_code == 200
+    assert response.json["data"]["order"]["confirmation"] == "successful"
+    assert response.json["data"]["order"]["number"] == "HB-TEST-ORDER"
+    assert response.json["data"]["order"]["items"][0]["quantity"] == 2
+
+
+def test_verify_pending_and_processing_sessions(client, app, monkeypatch):
+    from types import SimpleNamespace
+    import stripe
+    from app.models import Order
+
+    product_id, order_id = _create_checkout_order(app)
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_mock")
+    # Stripe says unpaid while local order is still awaiting payment.
+    monkeypatch.setattr(stripe.checkout.Session, "retrieve", lambda _sid: SimpleNamespace(id="cs_test_order", payment_status="unpaid"))
+    response = client.get("/api/v1/checkout/verify", query_string={"session_id": "cs_test_order"})
+    assert response.status_code == 200
+    assert response.json["data"]["order"]["confirmation"] == "processing"
+
+    # Stripe says paid but the webhook has not fulfilled the order yet:
+    # the redirect must never be treated as proof of payment.
+    monkeypatch.setattr(stripe.checkout.Session, "retrieve", lambda _sid: SimpleNamespace(id="cs_test_order", payment_status="paid"))
+    paid_but_unfulfilled = client.get("/api/v1/checkout/verify", query_string={"session_id": "cs_test_order"})
+    assert paid_but_unfulfilled.json["data"]["order"]["confirmation"] == "pending"
+    with app.app_context():
+        assert db.session.get(Order, order_id).status == "awaiting_payment"
+
+
+def test_verify_failed_session(client, app, monkeypatch):
+    from types import SimpleNamespace
+    import stripe
+    from app.models import Order
+
+    _product_id, order_id = _create_checkout_order(app)
+    with app.app_context():
+        order = db.session.get(Order, order_id)
+        order.status = "payment_failed"
+        db.session.commit()
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_mock")
+    monkeypatch.setattr(stripe.checkout.Session, "retrieve", lambda _sid: SimpleNamespace(id="cs_test_order", payment_status="unpaid"))
+    response = client.get("/api/v1/checkout/verify", query_string={"session_id": "cs_test_order"})
+    assert response.json["data"]["order"]["confirmation"] == "failed"
+
+
+def test_verify_rejects_invalid_and_missing_sessions(client, app, monkeypatch):
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_mock")
+    missing = client.get("/api/v1/checkout/verify")
+    assert missing.status_code == 400
+    malformed = client.get("/api/v1/checkout/verify", query_string={"session_id": "not-a-session"})
+    assert malformed.status_code == 400
+    unknown = client.get("/api/v1/checkout/verify", query_string={"session_id": "cs_unknown_session"})
+    assert unknown.status_code == 404
+    assert "could not find an order" in unknown.json["error"]["message"]
+
+
+def test_verify_enforces_ownership_and_duplicates_are_safe(client, app, monkeypatch):
+    from types import SimpleNamespace
+    import stripe
+    from app.models import Order, User
+
+    _product_id, order_id = _create_checkout_order(app)
+    with app.app_context():
+        customer = User(email="buyer@example.com", name="Buyer", role="customer")
+        customer.set_password("Long-enough-Password7!")
+        db.session.add(customer)
+        order = db.session.get(Order, order_id)
+        order.user_id = customer.id
+        order.status = "paid"
+        db.session.commit()
+        token = client.post("/api/v1/auth/login", json={"email": "buyer@example.com", "password": "Long-enough-Password7!"}).json["data"]["access_token"]
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_mock")
+    monkeypatch.setattr(stripe.checkout.Session, "retrieve", lambda _sid: SimpleNamespace(id="cs_test_order", payment_status="paid"))
+    first = client.get("/api/v1/checkout/verify", query_string={"session_id": "cs_test_order"},
+                       headers={"Authorization": f"Bearer {token}"})
+    assert first.status_code == 200
+    assert first.json["data"]["order"]["confirmation"] == "successful"
+    # Repeated confirmation requests stay safe and identical.
+    second = client.get("/api/v1/checkout/verify", query_string={"session_id": "cs_test_order"},
+                        headers={"Authorization": f"Bearer {token}"})
+    assert second.status_code == 200
+    assert second.json["data"] == first.json["data"]
+    # Another account cannot view someone else's order.
+    other = _customer_token(client, app, "intruder@example.com")
+    forbidden = client.get("/api/v1/checkout/verify", query_string={"session_id": "cs_test_order"},
+                           headers={"Authorization": f"Bearer {other}"})
+    assert forbidden.status_code == 403
 
 
 def test_checkout_rejects_invalid_product_and_out_of_stock(client, app, monkeypatch):
@@ -680,6 +863,38 @@ def test_verified_review_photo_stays_private_until_moderation(client, app, monke
     assert photo.status_code == 200
     assert photo.mimetype == "image/png"
     assert photo.data == png
+
+
+def test_reviews_require_paid_order_and_hold_claims_and_profanity(client, app):
+    from app.models import Order
+
+    product_id, order_id = _create_checkout_order(app)
+    with app.app_context():
+        reviewer = User(email="buyer@example.com", name="Buyer")
+        reviewer.set_password("Long-enough-Password7!")
+        db.session.add(reviewer)
+        db.session.commit()
+    token = client.post("/api/v1/auth/login", json={
+        "email": "buyer@example.com", "password": "Long-enough-Password7!",
+    }).json["data"]["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    payload = {"product_id": product_id, "order_id": order_id, "rating": 5,
+               "title": "My experience", "body": "A personal note about the package."}
+    assert client.post("/api/v1/reviews", headers=headers, json=payload).status_code == 403
+    assert client.post("/api/v1/reviews", headers=headers, json={**payload, "body": "This cured diabetes."}).status_code == 403
+    with app.app_context():
+        db.session.get(Order, order_id).status = "paid"
+        db.session.commit()
+    profane = client.post("/api/v1/reviews", headers=headers, json={**payload, "body": "This is shit."})
+    assert profane.status_code == 400
+    claim = client.post("/api/v1/reviews", headers=headers, json={**payload, "body": "This cured diabetes."})
+    assert claim.status_code == 201
+    assert claim.json["data"]["medical_claim_flag"] is True
+    assert client.post("/api/v1/reviews", headers=headers, json=payload).status_code == 409
+    admin_token = _staff_token(client, app)
+    approve = client.patch(f"/api/v1/admin/reviews/{claim.json['data']['id']}",
+                           headers={"Authorization": f"Bearer {admin_token}"}, json={"status": "approved"})
+    assert approve.status_code == 409
 
 
 def test_password_reset_is_generic_single_use_and_revokes_refresh(client, app, monkeypatch):

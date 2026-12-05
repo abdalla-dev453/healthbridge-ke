@@ -1,3 +1,5 @@
+import { useQuery } from "@tanstack/react-query";
+
 export type CatalogProduct = {
   id: string;
   sku: string;
@@ -19,7 +21,13 @@ export type CatalogProduct = {
 export type CatalogCondition = { id: string; name: string; description: string };
 export type CatalogCategory = { id: string; name: string; description: string };
 export type CatalogArticle = { slug: string; title: string; summary: string; author?: string; reviewed_by?: string; reading_minutes: number; body?: string };
+export type CatalogPolicy = { slug: string; title: string; body: string; published: boolean; reviewed_by: string; updated_at: string };
+export type StoreConfig = { shipping_configured: boolean; tax_calculated: boolean; tax_note: string };
 export type PageMeta = { page: number; per_page: number; total: number; pages: number };
+
+export function useStoreConfig() {
+  return useQuery({ queryKey: ["store-config"], queryFn: async ({ signal }) => (await apiGet<StoreConfig>("/store-config", signal)).data, staleTime: 60_000 });
+}
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000/api/v1";
 

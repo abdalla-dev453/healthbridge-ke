@@ -3,12 +3,12 @@ import os
 import re
 import secrets
 from pathlib import Path
-from flask import Blueprint,jsonify,request,send_file,current_app,abort
+from flask import Blueprint,jsonify,request,send_file,current_app
 from flask_jwt_extended import create_access_token,create_refresh_token,jwt_required,get_jwt_identity,get_jwt,verify_jwt_in_request
 from ..extensions import limiter
 from sqlalchemy import or_
 from ..extensions import db
-from ..models import User,Product,Category,Condition,Order,OrderItem,Payment,QuizSubmission,Article,Referral,SiteSetting
+from ..models import User,Product,Category,Condition,Order,OrderItem,Payment,QuizSubmission,Article,PolicyContent,Referral,SiteSetting
 api=Blueprint('api',__name__,url_prefix='/api/v1')
 def ok(data=None,meta=None,status=200): return jsonify({'data':data,'meta':meta or {},'error':None}),status
 def error(message,status): return jsonify({'data':None,'meta':{},'error':{'message':message}}),status
@@ -79,6 +79,12 @@ def articles(): return ok([{'title':a.title,'slug':a.slug,'summary':a.summary,'a
 @api.get('/content/articles/<slug>')
 def article(slug):
     a=Article.query.filter_by(slug=slug,published=True).first_or_404(); return ok({'title':a.title,'slug':a.slug,'summary':a.summary,'body':a.body,'author':a.author,'reviewed_by':a.reviewed_by,'reading_minutes':a.reading_minutes})
+@api.get('/content/policies')
+def policies(): return ok([{'title':p.title,'slug':p.slug,'body':p.body,'published':p.published,'reviewed_by':p.reviewed_by,'updated_at':p.updated_at.isoformat()} for p in PolicyContent.query.order_by(PolicyContent.title).all()])
+@api.get('/content/policies/<slug>')
+def policy(slug):
+    page=PolicyContent.query.filter_by(slug=slug).first_or_404()
+    return ok({'title':page.title,'slug':page.slug,'body':page.body,'published':page.published,'reviewed_by':page.reviewed_by,'updated_at':page.updated_at.isoformat()})
 from flask import current_app
 import stripe
 from ..services.stripe_payments import (
@@ -86,7 +92,20 @@ from ..services.stripe_payments import (
     WebhookRetryError,
     create_checkout_session,
     process_stripe_event,
+    shipping_configured,
+    verify_checkout_session,
 )
+
+
+@api.get('/store-config')
+def store_config():
+    """Public, non-secret checkout configuration flags for storefront copy."""
+    return ok({
+        'shipping_configured': shipping_configured(),
+        # Tax is never calculated automatically in the current implementation.
+        'tax_calculated': False,
+        'tax_note': 'Taxes are not calculated automatically. Applicable taxes are confirmed by the store team before any charge.',
+    })
 
 
 @api.post('/checkout/session')
@@ -102,6 +121,25 @@ def checkout_session():
     except Exception:
         current_app.logger.exception('Checkout session creation failed')
         return error('Secure checkout is temporarily unavailable. Please try again.', 502)
+
+
+@api.get('/checkout/verify')
+@limiter.limit('30 per minute')
+def checkout_verify():
+    """Server-verified post-checkout state. The redirect alone proves nothing."""
+    try:
+        verify_jwt_in_request(optional=True)
+        identity = get_jwt_identity()
+        result = verify_checkout_session(
+            request.args.get('session_id'),
+            user_id=int(identity) if identity else None,
+        )
+        return ok(result)
+    except CheckoutInputError as exc:
+        return error(str(exc), exc.status_code)
+    except Exception:
+        current_app.logger.exception('Checkout verification failed')
+        return error('Order verification is temporarily unavailable. Please try again.', 502)
 
 
 @api.post('/webhooks/stripe')
@@ -292,7 +330,7 @@ def submit_review():
         product_id=int(product_value)
     except (TypeError,ValueError):
         product_id=None
-    p=Product.query.get(product_id) if product_id is not None else Product.query.filter_by(slug=product_value).first()
+    p=db.session.get(Product,product_id) if product_id is not None else Product.query.filter_by(slug=product_value).first()
     body=d.get('body'); title=d.get('title','')
     try:
         rating=int(d.get('rating')) if is_upload else d.get('rating')

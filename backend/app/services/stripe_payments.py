@@ -45,11 +45,24 @@ def _success_url() -> str:
 
 
 def _allowed_countries(products: list[Product]) -> list[str]:
+    """Supported shipping countries must be configured explicitly by the founder.
+
+    There is deliberately no default country set: an unset or empty
+    STRIPE_ALLOWED_COUNTRIES disables checkout rather than silently assuming
+    US/GB/CA availability.
+    """
+    raw = os.getenv("STRIPE_ALLOWED_COUNTRIES", "").strip()
     configured = {
         country.strip().upper()
-        for country in os.getenv("STRIPE_ALLOWED_COUNTRIES", "US,GB,CA").split(",")
+        for country in raw.split(",")
         if country.strip()
     }
+    if not configured:
+        raise CheckoutInputError(
+            "Shipping countries have not been configured yet, so checkout is "
+            "unavailable. Please contact support.",
+            503,
+        )
     available = configured
     for product in products:
         available &= {country.strip().upper() for country in product.countries.split(",") if country.strip()}
@@ -139,9 +152,28 @@ def _discount(code: Any, subtotal: int, priced: list[tuple[Product, int]]) -> tu
     return discount, reduction
 
 
+SHIPPING_CONFIGURED_ENV = "SHIPPING_CONFIGURED"
+
+
+def shipping_configured() -> bool:
+    """Shipping rates exist only when the founder sets SHIPPING_CONFIGURED=true.
+
+    Checkout refuses to start (and the storefront shows an explicit notice)
+    until shipping rates are deliberately approved, so customers are never
+    implicitly charged nothing and told shipping is included.
+    """
+    return os.getenv(SHIPPING_CONFIGURED_ENV, "").strip().lower() == "true"
+
+
 def _shipping(subtotal_after_discount: int) -> int:
+    if not shipping_configured():
+        raise CheckoutInputError(
+            "Shipping has not been configured yet, so checkout is unavailable. "
+            "Please contact support.",
+            503,
+        )
     try:
-        amount = int(os.getenv("SHIPPING_AMOUNT_CENTS", "0"))
+        amount = int(os.getenv("SHIPPING_AMOUNT_CENTS", ""))
         threshold_raw = os.getenv("FREE_SHIPPING_THRESHOLD_CENTS", "")
         threshold = int(threshold_raw) if threshold_raw else None
     except ValueError as exc:
@@ -181,6 +213,15 @@ def create_checkout_session(payload: Any, user_id: int | None = None) -> dict[st
     stripe.api_key = os.getenv("STRIPE_SECRET_KEY", "")
     if not stripe.api_key:
         raise CheckoutInputError("Payments are not configured.", 503)
+    # Refuse to start checkout before any cart work when the founder has not
+    # configured supported shipping countries; no silent US/GB/CA default.
+    raw_countries = os.getenv("STRIPE_ALLOWED_COUNTRIES", "").strip()
+    if not {c.strip().upper() for c in raw_countries.split(",") if c.strip()}:
+        raise CheckoutInputError(
+            "Shipping countries have not been configured yet, so checkout is "
+            "unavailable. Please contact support.",
+            503,
+        )
     success_url = _success_url()
     cancel_url = os.getenv("STRIPE_CANCEL_URL", "").strip()
     if not cancel_url:
@@ -217,11 +258,11 @@ def create_checkout_session(payload: Any, user_id: int | None = None) -> dict[st
             raise CheckoutInputError("A product in this checkout is no longer available.", 409)
     else:
         priced, currency, subtotal = _price_cart(payload.get("items"))
+        countries = _allowed_countries([product for product, _ in priced])
         _discount_row, discount_cents = _discount(payload.get("discount_code"), subtotal, priced)
         shipping_cents = _shipping(subtotal - discount_cents)
         total_cents = subtotal - discount_cents + shipping_cents
         products = [product for product, _ in priced]
-        countries = _allowed_countries(products)
         address_id = payload.get("shipping_address_id")
         selected_address = None
         if address_id is not None:
@@ -330,6 +371,98 @@ def create_checkout_session(payload: Any, user_id: int | None = None) -> dict[st
         db.session.add(payment)
     db.session.commit()
     return {"checkout_url": session.url, "session_id": session.id, "order_number": number}
+
+
+CONFIRMATION_SAFE_STATES = {
+    "paid": "successful",
+    "processing": "successful",
+    "shipped": "successful",
+    "delivered": "successful",
+    "partially_refunded": "successful",
+    "refunded": "refunded",
+    "awaiting_payment": "processing",
+    "checkout_creating": "processing",
+    "checkout_failed": "failed",
+    "payment_failed": "failed",
+    "inventory_review": "pending",
+    "cancelled": "failed",
+    "pending": "processing",
+}
+
+
+def verify_checkout_session(session_id: Any, user_id: int | None = None) -> dict[str, Any]:
+    """Verify a Stripe Checkout Session server-side for the post-redirect page.
+
+    The redirect back from Stripe is never treated as proof of payment. This
+    asks Stripe for the live session state, matches it to the local order, and
+    reports a safe confirmation status. The Stripe webhook remains the source
+    of truth for final fulfillment; this endpoint only reads state.
+    """
+    if not isinstance(session_id, str) or not session_id.startswith("cs_") or len(session_id) > 300 or not session_id.strip().isprintable():
+        raise CheckoutInputError("The checkout session reference is missing or invalid.", 400)
+    session_id = session_id.strip()
+    stripe.api_key = os.getenv("STRIPE_SECRET_KEY", "")
+    if not stripe.api_key:
+        raise CheckoutInputError("Payments are not configured.", 503)
+    order = Order.query.filter_by(stripe_session_id=session_id).with_for_update().first()
+    if order is None:
+        # Do not reveal whether a session id exists in Stripe; treat uniformly.
+        raise CheckoutInputError("We could not find an order for this checkout session.", 404)
+    if user_id is not None and order.user_id is not None and order.user_id != user_id:
+        raise CheckoutInputError("You do not have access to this order.", 403)
+    try:
+        session = stripe.checkout.Session.retrieve(session_id)
+    except stripe.error.StripeError:
+        # Fall back to local order state if Stripe is temporarily unreachable.
+        session = None
+    payment_status = _event_value(session, "payment_status") if session is not None else None
+    local_status = order.status
+    if session is not None and payment_status == "paid" and local_status not in FULFILLED_STATES:
+        # A webhook may still be in flight; report pending, never "successful"
+        # from the redirect alone. The webhook performs fulfillment.
+        confirmation = "pending"
+    elif session is not None and payment_status == "unpaid" and local_status in {"checkout_creating", "awaiting_payment", "pending"}:
+        confirmation = "processing"
+    else:
+        confirmation = CONFIRMATION_SAFE_STATES.get(local_status, "pending")
+    shipment = None
+    if confirmation == "successful":
+        from ..models import Shipment
+        shipment = Shipment.query.filter_by(order_id=order.id).order_by(Shipment.created_at.desc()).first()
+    payment = Payment.query.filter_by(order_id=order.id).first()
+    return {
+        "order": {
+            "number": order.number,
+            "status": customer_status(local_status),
+            "confirmation": confirmation,
+            "currency": order.currency,
+            "subtotal_cents": order.subtotal_cents,
+            "discount_cents": order.discount_cents,
+            "tax_cents": order.tax_cents,
+            "shipping_cents": order.shipping_cents or 0,
+            "total_cents": order.total_cents,
+            "email": order.email,
+            "items": [
+                {"name": item.product_name, "quantity": item.quantity, "unit_price_cents": item.unit_price_cents}
+                for item in order.items
+            ],
+            "tracking_number": shipment.tracking_number if shipment and shipment.tracking_number else None,
+            "carrier": shipment.carrier if shipment and shipment.carrier else None,
+            "tracking_url": shipment.tracking_url if shipment and shipment.tracking_url else None,
+        },
+        "payment_status": payment.status if payment else "pending",
+    }
+
+
+def customer_status(status: str) -> str:
+    return {
+        "pending": "pending_payment",
+        "checkout_creating": "pending_payment",
+        "awaiting_payment": "pending_payment",
+        "checkout_failed": "payment_failed",
+        "inventory_review": "paid",
+        "partially_refunded": "refunded",
+    }.get(status, status)
 
 
 def _event_value(value: Any, key: str, default: Any = None) -> Any:

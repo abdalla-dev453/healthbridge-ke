@@ -1,12 +1,111 @@
 # Deployment guide
 
-## Frontend — Vercel or Netlify
+## Clean local setup
 
-Deploy `frontend/` as the project root with Node 20. Build command: `npm install && npm run build`; output: `dist`. Set `VITE_API_URL=https://api.example.com/api/v1`, `VITE_WHATSAPP_URL`, `VITE_GA4_ID`, and `VITE_META_PIXEL_ID` as needed. Configure SPA rewrites to serve `index.html` for client routes. Change canonical and sitemap domains to the public domain.
+The backend supports Python 3.12. From a fresh checkout, create an isolated
+environment, install the pinned project requirements, and configure local
+PostgreSQL and development secrets:
 
-## Backend — Render or Railway
+```sh
+cd backend
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements-dev.txt
+cp .env.example .env
+```
 
-Deploy `backend/` with Python 3.12 and start command `gunicorn -b 0.0.0.0:$PORT wsgi:app`. Set `APP_ENV=production`, a managed PostgreSQL `DATABASE_URL`, unique `SECRET_KEY` and `JWT_SECRET_KEY`, `FRONTEND_ORIGIN` to the exact production frontend origin, a shared `RATELIMIT_STORAGE_URI` (Redis recommended), Stripe keys and webhook secret, plus email/storage configuration. Apply the checked-in baseline and subsequent reviewed revisions with `flask --app wsgi:app db upgrade` as a release/pre-deploy command. Do not run `db init` on an existing checkout. Seed with `flask --app wsgi:app seed` only when appropriate. Provision the first administrator after migrations with `flask --app wsgi:app create-admin` (interactive prompts; password must be at least 12 characters). This command hashes the password and does not expose staff registration publicly. Create subsequent staff accounts in `/admin` with least-privilege roles.
+Set `APP_ENV=development`, `DATABASE_URL`, `SECRET_KEY`, and `JWT_SECRET_KEY` in
+the local environment (or use the Docker Compose values below). Initialize the
+schema with the checked-in revisions and seed repeatable catalog content:
+
+```sh
+flask --app wsgi:app db upgrade
+flask --app wsgi:app db check
+flask --app wsgi:app seed
+pytest -q
+```
+
+The clean PostgreSQL migration and seed verification procedure, expected counts,
+and rollback commands are in [`backend/migrations/README`](../backend/migrations/README).
+
+For the frontend, use Node 22 LTS and the lockfile:
+
+```sh
+cd frontend
+npm ci
+npm test
+npm run build
+```
+
+`npm ci` gives a reproducible install from `package-lock.json`. Keep the
+Vite development server for local work only; production uses compiled static
+assets.
+
+## Docker Compose development
+
+Compose runs PostgreSQL, the Flask/Gunicorn backend, and the Vite development
+server. It does not require `.env` files and does not apply database migrations
+at startup. From the repository root:
+
+```sh
+docker compose config
+docker compose up --build -d
+docker compose exec backend flask --app wsgi:app db upgrade
+docker compose exec backend flask --app wsgi:app seed
+```
+
+The storefront is at `http://localhost:5173`, and the API is at
+`http://localhost:5000/api/v1`. Use `docker compose down` to stop the stack;
+named database and review-upload volumes persist. For a disposable empty local
+database, `docker compose down -v` removes those volumes and their data.
+
+## Frontend production image
+
+Build `frontend/` with the `production` target. The build stage runs `npm ci`
+and `npm run build`; Nginx serves the resulting SPA on port 8080, including
+client-side route fallback. `VITE_*` values are compiled into the browser bundle
+at image build time, so set them then, not only at container runtime:
+
+```sh
+docker build -t healthbridge-frontend \
+  --build-arg VITE_API_URL=https://api.example.com/api/v1 \
+  --build-arg VITE_WHATSAPP_URL= \
+  frontend
+```
+
+`VITE_API_URL` defaults to `/api/v1`, which requires the hosting edge to proxy
+that path to the backend. Set an absolute API URL when frontend and backend use
+separate origins. Configure `VITE_WHATSAPP_URL`, `VITE_GA4_ID`, and
+`VITE_META_PIXEL_ID` only with verified business details and consent behavior.
+
+## Backend — Render, Railway, or container host
+
+Deploy `backend/` using Python 3.12 or the included Dockerfile. The container
+runs as a non-root user and starts Gunicorn with
+`gunicorn -b 0.0.0.0:5000 wsgi:app`; set the host's port as required. Database
+migrations are a release/pre-deploy action, not an application startup action:
+
+```sh
+flask --app wsgi:app db upgrade
+```
+
+Set `APP_ENV=production`, a managed PostgreSQL `DATABASE_URL`, unique strong
+`SECRET_KEY` and `JWT_SECRET_KEY`, exact `FRONTEND_ORIGIN` values, and a shared
+`RATELIMIT_STORAGE_URI` (Redis recommended). Configure `STRIPE_SECRET_KEY`,
+`STRIPE_WEBHOOK_SECRET`, HTTPS `STRIPE_SUCCESS_URL` and `STRIPE_CANCEL_URL`, an
+email provider (`resend`, `sendgrid`, or `mailgun`) with `EMAIL_API_KEY` and a
+verified `EMAIL_FROM` address, and `MAILGUN_DOMAIN` when using Mailgun. Production
+startup rejects missing required settings and in-memory rate limiting. Keep
+Stripe credentials server-side and start with test-mode credentials.
+
+Set `REVIEW_UPLOAD_DIR` to writable persistent storage mounted into every
+backend instance; review images are stored outside the database. Back up the
+database and media together. Provision the first administrator after migration
+with `flask --app wsgi:app create-admin` (interactive prompts; password must be
+at least 12 characters). Create subsequent staff accounts in `/admin` with
+least-privilege roles. Run `flask --app wsgi:app seed` only when you want to add
+missing starter content; it does not replace existing rows.
 
 ## Stripe Checkout and webhooks
 
@@ -16,8 +115,10 @@ Use Stripe test keys first. Configure:
 - `STRIPE_WEBHOOK_SECRET` from the Stripe endpoint signing secret.
 - `STRIPE_SUCCESS_URL` ending at the customer confirmation route. The backend appends `session_id={CHECKOUT_SESSION_ID}` when absent; the redirect must never trigger fulfillment.
 - `STRIPE_CANCEL_URL`.
-- `STRIPE_ALLOWED_COUNTRIES`, a comma-separated set of ISO alpha-2 codes also available for every item in the cart.
-- `SHIPPING_AMOUNT_CENTS` and optional `FREE_SHIPPING_THRESHOLD_CENTS`; amounts are integer minor units and evaluated server-side.
+- `STRIPE_ALLOWED_COUNTRIES`, a comma-separated set of ISO alpha-2 codes also available for every item in the cart. There is no default country set: leaving it empty disables checkout instead of silently assuming US/GB/CA. Set it only with founder-approved shipping countries.
+- `SHIPPING_CONFIGURED=true` must be set explicitly once the founder has approved shipping rates; until then checkout is disabled and the storefront shows a clear "shipping is not yet calculated" notice.
+- `SHIPPING_AMOUNT_CENTS` and optional `FREE_SHIPPING_THRESHOLD_CENTS` (only effective when `SHIPPING_CONFIGURED=true`); amounts are integer minor units and evaluated server-side.
+- Tax is never calculated automatically. Stripe Tax is NOT enabled and must not be enabled without explicit founder approval; the storefront states that applicable taxes are confirmed by the store team before any charge.
 
 Register `https://api.example.com/api/v1/webhooks/stripe` as a Stripe webhook endpoint. Subscribe to `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `charge.refunded`, `refund.created`, `refund.updated`, and `refund.failed`. Stripe Checkout collects payment details directly; HealthBridge never receives or stores raw card data. The endpoint verifies Stripe's signature against the raw request body and returns retryable errors for local state conflicts.
 
@@ -31,11 +132,25 @@ flask --app wsgi:app reconcile-stripe --since-hours 168 --limit 500
 
 The command reports missing local orders, amount/currency mismatches, and payment-state mismatches as JSON. It does not create orders or change fulfillment state. For local event forwarding, run `stripe listen --forward-to localhost:5000/api/v1/webhooks/stripe` and place the printed signing secret in `STRIPE_WEBHOOK_SECRET`. Configure Stripe Dashboard retry delivery and alert on webhook 5xx responses. Test duplicate events, asynchronous payment methods, signature failures, and inventory conflicts in test mode before live traffic.
 
-**Fulfillment limitation:** shipping address is collected by Stripe but this V1 schema does not persist it on the local order. Add and migrate an order shipping-address field plus tested persistence before fulfilling real shipments.
+Shipping address is collected by Stripe and persisted with the local order.
+The merchant still needs to confirm shipping coverage, carrier, rates, delivery
+estimates, packing process, and customer notifications before fulfilling real
+shipments. Shipping fee configuration is separate from carrier fulfillment.
+Founder-approved inputs required before launch: supported shipping countries
+(`STRIPE_ALLOWED_COUNTRIES`), shipping rates (`SHIPPING_CONFIGURED`,
+`SHIPPING_AMOUNT_CENTS`, `FREE_SHIPPING_THRESHOLD_CENTS`), tax/VAT rules
+(manual; Stripe Tax requires explicit approval), and the store currency
+(product-level `currency` values must all match per order).
 
 ## Launch checks
 
-Use HTTPS, restrictive CORS, strong separate secrets, database backups, monitoring, error reporting, and a rate-limiting layer. Confirm product data, shipping zones, taxes, returns, privacy/terms, transactional email and customer support processes with the operator. The starter checkout creates a Stripe session; fulfillment and refund operations need merchant-specific integration before launch.
+Use HTTPS, restrictive CORS, strong separate secrets, database backups,
+monitoring, error reporting, and shared rate limiting. Confirm product data,
+shipping zones and rates, tax treatment, returns, privacy/terms, transactional
+email, and customer support processes with the operator. The application
+records payment and refund events; operators must define and rehearse fulfillment
+and refund processes before launch. Do not enable live payments until the
+merchant's settings, provider integrations, and operational flow are verified.
 
 ## Customer lifecycle email
 
