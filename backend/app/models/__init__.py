@@ -314,6 +314,15 @@ class ArticleCategory(db.Model):
     )
 
 
+class PolicyContent(TimestampMixin, db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    slug = db.Column(db.String(120), unique=True, nullable=False)
+    title = db.Column(db.String(180), nullable=False)
+    body = db.Column(db.Text, nullable=False)
+    published = db.Column(db.Boolean, default=False, server_default=db.false(), nullable=False, index=True)
+    reviewed_by = db.Column(db.String(120), default="", server_default="", nullable=False)
+
+
 class EmailTemplate(TimestampMixin, db.Model):
     id = db.Column(db.Integer, primary_key=True)
     key = db.Column(db.String(80), unique=True, nullable=False)
