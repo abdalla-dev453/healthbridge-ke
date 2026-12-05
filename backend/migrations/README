@@ -1,0 +1,67 @@
+# HealthBridge database migrations
+
+The current Alembic history is the baseline schema (`919223e36a07`) followed by
+customer order details (`43c25e39057f`). The baseline covers every SQLAlchemy
+table in `app/models/__init__.py`; the second revision adds order discount, tax,
+shipping-address fields, and the review medical-claim flag.
+
+## Schema review
+
+- Primary keys, foreign keys, relationship cascades, unique keys, and model
+  indexes are represented in the migrations.
+- Database checks cover role values, currency and country lengths, nonnegative
+  prices/totals/inventory, positive quantities and reading time, review rating
+  bounds, discount shape, cart ownership, and reserved inventory bounds.
+- Timestamp columns are non-null and have database `now()` defaults. Fields
+  with model defaults also carry server defaults where direct SQL inserts need
+  safe values.
+- The association tables use composite primary keys or uniqueness constraints
+  to prevent duplicate links. Review, cart-item, and wishlist uniqueness is
+  enforced by the database.
+- Product and order ownership relationships that intentionally preserve
+  historical records do not cascade-delete those records. User-owned addresses,
+  carts, and other explicitly dependent rows use the model's declared cascade
+  behavior.
+- No model changes were needed after comparing the migrated schema with current
+  metadata: `flask db check` reports no new upgrade operations on SQLite and
+  PostgreSQL.
+
+The baseline and customer-order-detail revisions have explicit reverse
+operations. Downgrading to `base` drops all application tables, so do that only
+against a disposable verification database. A normal one-revision rollback is
+`flask db downgrade -1`.
+
+## Clean PostgreSQL verification
+
+From `backend/`, point `DATABASE_URL` at a disposable empty PostgreSQL database
+and set non-production app secrets (the values below are test-only):
+
+```sh
+export APP_ENV=test
+export SECRET_KEY=verification-only
+export JWT_SECRET_KEY=verification-only
+export DATABASE_URL='postgresql+psycopg://postgres:postgres@localhost:5432/healthbridge_clean'
+
+.venv/bin/python -m flask --app app db upgrade
+.venv/bin/python -m flask --app app db check
+.venv/bin/python -m flask --app app seed
+.venv/bin/python -m flask --app app seed
+.venv/bin/python -c "from app import create_app; from app.models import Article, Category, Condition, Product, User; app=create_app(); ctx=app.app_context(); ctx.push(); print({'categories':Category.query.count(),'conditions':Condition.query.count(),'products':Product.query.count(),'articles':Article.query.count(),'users':User.query.count()})"
+.venv/bin/python -m flask --app app db downgrade base
+.venv/bin/python -m flask --app app db upgrade
+.venv/bin/python -m flask --app app db check
+.venv/bin/python -m pytest -q
+```
+
+Expected seed counts are 4 categories, 7 conditions, 4 products, 8 articles,
+and 0 users. `test_seed_is_idempotent_and_catalog_contract` verifies those counts
+after two consecutive seed calls. The command-level checks exercise both
+migration directions and compare the resulting schema with the ORM metadata.
+
+## Local verification record
+
+On 2026-12-05, the two revisions upgraded a newly initialized PostgreSQL 18.6
+database, Alembic found no model drift, two seed invocations produced the
+expected counts, and downgrading to `base` then upgrading to head succeeded.
+The backend test suite initially revealed a missing `Category` import in the
+existing order-detail test; that test import is corrected in this workstream.
