@@ -136,6 +136,20 @@ class Product(TimestampMixin, db.Model):
             "allergens": self.allergens,
             "countries": self.countries.split(","),
             "conditions": [condition.slug for condition in self.conditions],
+            **self.rating_summary(),
+        }
+
+    def rating_summary(self) -> dict:
+        """Aggregate moderated, verified-purchase reviews for public display."""
+        row = (
+            db.session.query(func.count(Review.id), func.avg(Review.rating))
+            .filter(Review.product_id == self.id, Review.status == "approved")
+            .one()
+        )
+        count, average = row[0] or 0, row[1]
+        return {
+            "review_count": count,
+            "average_rating": round(float(average), 1) if average is not None else None,
         }
 
 
@@ -239,6 +253,8 @@ class Review(TimestampMixin, db.Model):
     status = db.Column(db.String(20), default="pending", server_default="pending", nullable=False)
     medical_claim_flag = db.Column(db.Boolean, default=False, server_default=db.false(), nullable=False)
     photo_filename = db.Column(db.String(80))
+
+    reviewer = db.relationship("User", foreign_keys=[user_id], lazy="joined")
 
     __table_args__ = (
         CheckConstraint("rating >= 1 AND rating <= 5", name="ck_review_rating_range"),

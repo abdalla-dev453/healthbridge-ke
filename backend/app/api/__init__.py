@@ -8,7 +8,7 @@ from flask_jwt_extended import create_access_token,create_refresh_token,jwt_requ
 from ..extensions import limiter
 from sqlalchemy import or_
 from ..extensions import db
-from ..models import User,Product,Category,Condition,Order,OrderItem,Payment,QuizSubmission,Article,PolicyContent,Referral,SiteSetting
+from ..models import User,Product,Category,Condition,Order,OrderItem,Payment,QuizSubmission,Article,PolicyContent,Referral,SiteSetting,Review
 api=Blueprint('api',__name__,url_prefix='/api/v1')
 def ok(data=None,meta=None,status=200): return jsonify({'data':data,'meta':meta or {},'error':None}),status
 def error(message,status): return jsonify({'data':None,'meta':{},'error':{'message':message}}),status

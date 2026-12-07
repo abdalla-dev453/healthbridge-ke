@@ -546,6 +546,65 @@ select:focus-visible {
 .product-card:hover img {
   transform: scale(1.04);
 }
+.rating {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 2px 0 4px;
+  font-size: 11px;
+}
+.rating .star {
+  color: #d7dedd;
+  fill: #d7dedd;
+}
+.rating .star.on {
+  color: #ffa62b;
+  fill: #ffa62b;
+}
+.rating-value {
+  font-weight: 700;
+  color: #123c4f;
+}
+.rating-count {
+  color: #6b7c82;
+}
+.reviews-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: #41535b;
+  margin: 0 0 18px;
+}
+.review-list {
+  display: grid;
+  gap: 14px;
+  max-width: 720px;
+}
+.review-card {
+  background: #fff;
+  border: 1px solid #e8edef;
+  border-radius: 12px;
+  padding: 16px 18px;
+}
+.review-card p {
+  margin: 8px 0;
+  font-size: 13px;
+  color: #2d3f46;
+}
+.review-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--navy);
+}
+.review-card footer {
+  font-size: 11px;
+  font-weight: 600;
+  color: #6b7c82;
+  letter-spacing: 0.02em;
+}
 .badge {
   position: absolute;
   left: 13px;
@@ -1244,6 +1303,19 @@ footer {
   font-weight: 600;
   margin: 11px 0;
 }
+.checkout-fields label.cart-reminder-consent {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.checkout-fields label.cart-reminder-consent input {
+  width: 16px;
+  height: 16px;
+  display: inline-block;
+  flex: none;
+}
 .checkout-fields input,
 .checkout-fields select {
   width: 100%;
@@ -1264,7 +1336,7 @@ footer {
   position: fixed;
   z-index: 15;
   right: 22px;
-  bottom: 23px;
+  bottom: 80px;
   background: #2c8068;
   color: #fff;
   border-radius: 24px;

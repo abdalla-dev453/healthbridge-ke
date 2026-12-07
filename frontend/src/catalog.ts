@@ -16,6 +16,8 @@ export type CatalogProduct = {
   allergens: string;
   countries: string[];
   conditions: string[];
+  review_count: number;
+  average_rating: number | null;
 };
 
 export type CatalogCondition = { id: string; name: string; description: string };

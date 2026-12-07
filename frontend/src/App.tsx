@@ -25,7 +25,23 @@ import {
 import { useCart, type Product } from "./store/cart";
 import { apiGet, apiUrl, useStoreConfig, type CatalogArticle, type CatalogCategory, type CatalogCondition, type CatalogPolicy, type CatalogProduct, type PageMeta } from "./catalog";
 
-const productCard = (product: CatalogProduct): Product => ({ id: product.id, name: product.name, price: product.price, currency: product.currency, category: product.category, image: product.image, description: product.description });
+const productCard = (product: CatalogProduct): Product => ({ id: product.id, name: product.name, price: product.price, currency: product.currency, category: product.category, image: product.image, description: product.description, review_count: product.review_count, average_rating: product.average_rating });
+
+function RatingStars({ rating, count }: { rating: number; count: number }) {
+  // Accessible verified-purchase rating: filled stars to the nearest half, aria label carries the exact value.
+  const filled = Math.round(rating);
+  return (
+    <span className="rating" aria-label={`Rated ${rating} out of 5 by ${count} verified ${count === 1 ? "customer" : "customers"}`}>
+      <span aria-hidden="true">
+        {[1, 2, 3, 4, 5].map((star) => (
+          <Star key={star} size={13} className={star <= filled ? "star on" : "star"} />
+        ))}
+      </span>
+      <span className="rating-value">{rating.toFixed(1)}</span>
+      <span className="rating-count">({count})</span>
+    </span>
+  );
+}
 const formatPrice = (amount: number, currency = "USD") => new Intl.NumberFormat(undefined, { style: "currency", currency }).format(amount);
 function useFeaturedProducts() {
   return useQuery({ queryKey: ["catalog", "featured"], queryFn: async ({ signal }) => (await apiGet<CatalogProduct[]>("/products?per_page=3", signal)).data });
@@ -185,6 +201,9 @@ function ProductCard({ p }: { p: Product }) {
         <Link to={`/product/${p.id}`}>
           <h3>{p.name}</h3>
         </Link>
+        {typeof p.review_count === "number" && p.review_count > 0 && p.average_rating != null && (
+          <RatingStars rating={p.average_rating} count={p.review_count} />
+        )}
         <div className="product-bottom">
           <b>{formatPrice(p.price, p.currency)}</b>
           <button
@@ -496,7 +515,37 @@ function ProductDetail() {
   if (query.isLoading) return <main className="wrap page"><p role="status">Loading product…</p></main>;
   if (query.isError || !p) return <main className="wrap page empty"><h1>Product unavailable</h1><p>This product could not be found or is no longer available.</p><Link className="btn btn-primary" to="/shop">Browse products</Link></main>;
   const product = productCard(p);
-  return <main className="wrap page"><div className="crumb">Home <span>/</span> <Link to="/shop">Shop</Link> <span>/</span> {p.name}</div><div className="detail-grid"><div className="detail-image"><img src={p.image} alt={p.name}/></div><div className="detail-copy"><span className="eyebrow">{p.category}</span><h1>{p.name}</h1><div className="detail-price">{new Intl.NumberFormat(undefined,{style:"currency",currency:p.currency}).format(p.price)} <span>{p.currency}</span></div><p>{p.description}</p><p className="stock">{p.stock > 0 ? <><Check size={17}/> Available</> : "Currently out of stock"}</p><div className="detail-rule"/><h3>Product details</h3><p>{p.ingredients}</p><div className="detail-meta"><p><b>Suggested use</b><span>{p.suggested_use}</span></p><p><b>Warnings & allergens</b><span>{p.warnings} {p.allergens}</span></p><p><b>Shipping</b><span>Availability is confirmed at checkout.</span></p></div><button className="btn btn-accent add-cart" disabled={p.stock < 1} onClick={() => add(product)}>Add to bag — {new Intl.NumberFormat(undefined,{style:"currency",currency:p.currency}).format(p.price)} <ShoppingBag size={19}/></button><Disclaimer/></div></div><section className="section"><SectionHeading tag="MORE FROM THE CATALOG" title="Other available products"/><div className="product-grid">{related.data?.map((other) => <ProductCard p={productCard(other)} key={other.id}/>)}</div></section></main>;
+  return <main className="wrap page"><div className="crumb">Home <span>/</span> <Link to="/shop">Shop</Link> <span>/</span> {p.name}</div><div className="detail-grid"><div className="detail-image"><img src={p.image} alt={p.name}/></div><div className="detail-copy"><span className="eyebrow">{p.category}</span><h1>{p.name}</h1><div className="detail-price">{new Intl.NumberFormat(undefined,{style:"currency",currency:p.currency}).format(p.price)} <span>{p.currency}</span></div><p>{p.description}</p><p className="stock">{p.stock > 0 ? <><Check size={17}/> Available</> : "Currently out of stock"}</p><div className="detail-rule"/><h3>Product details</h3><p>{p.ingredients}</p><div className="detail-meta"><p><b>Suggested use</b><span>{p.suggested_use}</span></p><p><b>Warnings & allergens</b><span>{p.warnings} {p.allergens}</span></p><p><b>Shipping</b><span>Availability is confirmed at checkout.</span></p></div><button className="btn btn-accent add-cart" disabled={p.stock < 1} onClick={() => add(product)}>Add to bag — {new Intl.NumberFormat(undefined,{style:"currency",currency:p.currency}).format(p.price)} <ShoppingBag size={19}/></button><Disclaimer/></div></div><ProductReviews slug={p.id} average={p.average_rating} count={p.review_count}/><section className="section"><SectionHeading tag="MORE FROM THE CATALOG" title="Other available products"/><div className="product-grid">{related.data?.map((other) => <ProductCard p={productCard(other)} key={other.id}/>)}</div></section></main>;
+}
+
+type ReviewItem = { id: number; rating: number; title: string | null; body: string; reviewer_name: string; created_at: string };
+
+function ProductReviews({ slug, average, count }: { slug: string; average: number | null | undefined; count: number | undefined }) {
+  const reviews = useQuery({ queryKey: ["reviews", slug], queryFn: async ({ signal }) => (await apiGet<ReviewItem[]>(`/reviews/${encodeURIComponent(slug)}`, signal)).data, enabled: !!slug });
+  const items = reviews.data ?? [];
+  if (reviews.isPending || items.length === 0) return null;
+  return (
+    <section className="section reviews-section">
+      <SectionHeading tag="VERIFIED PURCHASES" title="What customers say"/>
+      {typeof average === "number" && typeof count === "number" && count > 0 && (
+        <p className="reviews-summary"><RatingStars rating={average} count={count}/> <span>Based on {count} verified {count === 1 ? "purchase" : "purchases"}. Only customers with a completed order can review.</span></p>
+      )}
+      <div className="review-list">
+        {items.map((review) => (
+          <article className="review-card" key={review.id}>
+            <div className="review-head">
+              <span className="rating" aria-label={`Rated ${review.rating} out of 5`}>
+                <span aria-hidden="true">{[1,2,3,4,5].map((star) => <Star key={star} size={13} className={star <= review.rating ? "star on" : "star"}/>)}</span>
+              </span>
+              <b>{review.title}</b>
+            </div>
+            <p>{review.body}</p>
+            <footer>Verified purchase · {review.reviewer_name}</footer>
+          </article>
+        ))}
+      </div>
+    </section>
+  );
 }
 
 function Cart() {
