@@ -23,7 +23,7 @@ import {
   MessageCircle,
 } from "lucide-react";
 import { useCart, type Product } from "./store/cart";
-import { apiGet, apiUrl, useStoreConfig, type CatalogArticle, type CatalogCategory, type CatalogCondition, type CatalogPolicy, type CatalogProduct, type PageMeta } from "./catalog";
+import { apiGet, apiSend, apiUrl, customerToken, useStoreConfig, useWishlist, type CatalogArticle, type CatalogCategory, type CatalogCondition, type CatalogPolicy, type CatalogProduct, type PageMeta } from "./catalog";
 
 const productCard = (product: CatalogProduct): Product => ({ id: product.id, name: product.name, price: product.price, currency: product.currency, category: product.category, image: product.image, description: product.description, review_count: product.review_count, average_rating: product.average_rating });
 
@@ -178,6 +178,55 @@ function Disclaimer() {
     </div>
   );
 }
+function WishlistHeart({ p }: { p: Product }) {
+  const token = customerToken();
+  const wishlist = useWishlist();
+  const saved = (wishlist.data || []).some((item) => item.id === p.id);
+  const [message, setMessage] = useState("");
+  async function toggle() {
+    setMessage("");
+    try {
+      if (saved) {
+        await apiSend(`/wishlist/${encodeURIComponent(p.id)}`, "DELETE");
+      } else {
+        await apiSend(`/wishlist/${encodeURIComponent(p.id)}`, "POST");
+      }
+      await wishlist.refetch();
+      setMessage(saved ? "Removed from your saved items." : "Saved to your account.");
+      setTimeout(() => setMessage(""), 2500);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not update saved items.");
+      setTimeout(() => setMessage(""), 3500);
+    }
+  }
+  if (!token)
+    return (
+      <Link
+        className="heart"
+        aria-label={`Sign in to save ${p.name}`}
+        to="/account"
+        title="Sign in to save this product"
+      >
+        <Heart size={18} />
+      </Link>
+    );
+  return (
+    <span className="heart-wrap">
+      <button
+        className={saved ? "heart saved" : "heart"}
+        aria-label={saved ? `Remove ${p.name} from saved items` : `Save ${p.name}`}
+        aria-pressed={saved}
+        onClick={(e) => {
+          e.preventDefault();
+          void toggle();
+        }}
+      >
+        <Heart size={18} />
+      </button>
+      {message && <span className="heart-note" role="status">{message}</span>}
+    </span>
+  );
+}
 function ProductCard({ p }: { p: Product }) {
   const add = useCart((s) => s.add);
   return (
@@ -185,16 +234,7 @@ function ProductCard({ p }: { p: Product }) {
       <Link to={`/product/${p.id}`} className="product-image">
         <img src={p.image} alt={p.name} loading="lazy" />
         {p.badge && <span className="badge">{p.badge}</span>}
-        <button
-          className="heart"
-          aria-label={`Save ${p.name}`}
-          onClick={(e) => {
-            e.preventDefault();
-            alert("Sign in to save items to your wishlist.");
-          }}
-        >
-          <Heart size={18} />
-        </button>
+        <WishlistHeart p={p} />
       </Link>
       <div className="product-info">
         <span className="eyebrow">{p.category}</span>
@@ -663,10 +703,77 @@ function Cart() {
     </main>
   );
 }
+function FinderSubmission({ answers, onSaved }: { answers: string[]; onSaved: () => void }) {
+  const questions = [
+    "Support goal",
+    "Area of interest",
+    "Dietary preferences",
+    "Budget",
+    "Shipping country",
+    "Purchase preference",
+  ];
+  const [email, setEmail] = useState("");
+  const [consent, setConsent] = useState(false);
+  const [state, setState] = useState<"idle" | "busy" | "done" | "error">("idle");
+  const [message, setMessage] = useState("");
+  async function submit() {
+    setState("busy");
+    setMessage("");
+    try {
+      await fetch(apiUrl("/quiz"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          answers: Object.fromEntries(questions.map((q, i) => [q, answers[i]])),
+          ...(email && consent ? { email } : {}),
+        }),
+      });
+      setState("done");
+      onSaved();
+    } catch {
+      setState("error");
+      setMessage("We could not save your preferences, but your suggestions still work.");
+      onSaved();
+    }
+  }
+  if (state === "done") return null;
+  return (
+    <form
+      className="finder-submission"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit();
+      }}
+    >
+      <small>Optional: save your answers so we can improve the guidance.</small>
+      {state === "error" && <small role="status">{message}</small>}
+      <div className="finder-submission-row">
+        <input
+          type="email"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          placeholder="Email (optional)"
+          aria-label="Email address"
+          autoComplete="email"
+        />
+        <button className="btn btn-outline" disabled={state === "busy" || (email !== "" && !consent)}>
+          {state === "busy" ? "Saving…" : "Save my answers"}
+        </button>
+      </div>
+      {email !== "" && (
+        <label className="finder-consent">
+          <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} required />{" "}
+          It&apos;s okay to email me occasional HealthBridge guidance. I can unsubscribe anytime.
+        </label>
+      )}
+    </form>
+  );
+}
 function Finder() {
   const productQuery = useQuery({ queryKey: ["finder-products"], queryFn: async ({ signal }) => (await apiGet<CatalogProduct[]>("/products?per_page=12", signal)).data });
   const [step, setStep] = useState(0);
   const [answers, setAnswers] = useState<string[]>([]);
+  const [savedSubmission, setSavedSubmission] = useState(false);
   const countryCode = ({ "United States": "US", "United Kingdom": "GB", Canada: "CA" } as Record<string, string>)[answers[4]];
   const budgetLimit = answers[3] === "Under $25" ? 25 : answers[3] === "$25–$50" ? 50 : null;
   const suggestions = (productQuery.data || []).filter((product) =>
@@ -763,6 +870,7 @@ function Finder() {
             <span className="condition-icon">
               <Check />
             </span>
+            {savedSubmission ? null : <FinderSubmission answers={answers} onSaved={() => setSavedSubmission(true)} />}
             <h2>Your starting point is ready</h2>
             <p>
               Based on your preferences, these everyday essentials may be a

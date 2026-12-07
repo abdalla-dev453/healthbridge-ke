@@ -1754,3 +1754,75 @@ footer {
   }
 }
 .policy-body{white-space:pre-wrap;line-height:1.75;color:var(--ink)}
+
+/* Wishlist heart wiring */
+.heart {
+  transition: color 0.15s ease, background 0.15s ease;
+}
+.heart.saved {
+  color: #b3261e;
+  background: #fff;
+}
+.heart.saved svg {
+  fill: currentColor;
+}
+a.heart {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: inherit;
+}
+.heart-wrap {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 2;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+.heart-wrap .heart {
+  position: static;
+}
+.heart-note {
+  margin-top: 4px;
+  background: #123c4f;
+  color: #fff;
+  font-size: 11px;
+  line-height: 1.3;
+  padding: 4px 8px;
+  border-radius: 6px;
+  max-width: 160px;
+  text-align: right;
+}
+
+/* Product finder optional submission */
+.finder-submission {
+  margin: 14px 0 4px;
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  color: var(--muted);
+}
+.finder-submission-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.finder-submission-row input[type="email"] {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  min-width: 220px;
+  font: inherit;
+}
+.finder-consent {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 12px;
+  line-height: 1.45;
+  max-width: 420px;
+  text-align: left;
+}
